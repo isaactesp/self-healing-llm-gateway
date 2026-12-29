@@ -3,8 +3,8 @@
 One service in front of several LLM providers. It tracks the health of each provider, reroutes
 traffic when one degrades and sends traffic back once it recovers.
 
-> **Status:** early development. The service starts and validates request metadata, but it does not
-> call any model yet. The full brief is in [definition.txt](definition.txt).
+> **Status:** early development. Providers can be configured and are covered by tests, but no
+> endpoint calls them yet. The full brief is in [definition.txt](definition.txt).
 
 ## Request metadata
 
@@ -18,6 +18,31 @@ attributed. A call without them is rejected with a 400.
 | `X-Request-ID` | the caller's id for this request | 128 |
 
 Values are identifiers: letters, digits, `.`, `_`, `:` and `-`, starting with a letter or digit.
+
+## Configuration
+
+Settings come from environment variables or a `.env` file. Copy [.env.example](.env.example) to
+start with simulated providers, which need no API keys.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GATEWAY_MODE` | `live` | `live` calls real providers, `simulated` answers with canned text |
+| `GATEWAY_PROVIDERS` | `openai,anthropic,gemini` | providers to load, in order |
+| `GATEWAY_REQUEST_TIMEOUT_SECONDS` | `60` | limit for one whole provider call |
+| `<NAME>_API_KEY` | | required in live mode for every provider in the list |
+| `<NAME>_MODEL` | see `.env.example` | model to use on that provider |
+| `<NAME>_BASE_URL` | the provider's own | useful for proxies and tests |
+
+Live is the default on purpose: a deployment without keys refuses to start instead of answering
+real users with simulated text.
+
+## Provider errors
+
+Providers are called through LiteLLM and every failure is reduced to one of these kinds: rate
+limit, timeout, connection, server error, content filter, auth, invalid request or unknown. The kind
+comes from the original HTTP error, because LiteLLM's exception classes differ between providers for
+the same failure. LiteLLM's own retries are turned off, since they would make a failing provider look
+slow but healthy.
 
 ## Development
 

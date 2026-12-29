@@ -6,6 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "httpx>=0.28",
+    "litellm>=1.115.1",
+    "pydantic-settings>=2.7",
     "uvicorn>=0.30",
 ]
 
@@ -25,6 +28,10 @@ packages = ["src/gateway"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    # Raised by pydantic for LiteLLM's own types.
+    "ignore:.*using the `ReadOnly` qualifier:UserWarning",
+]
 
 [tool.ruff]
 line-length = 100
