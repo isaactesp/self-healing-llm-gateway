@@ -3,8 +3,63 @@
 One service in front of several LLM providers. It tracks the health of each provider, reroutes
 traffic when one degrades and sends traffic back once it recovers.
 
-> **Status:** early development. Providers can be configured and are covered by tests, but no
-> endpoint calls them yet. The full brief is in [definition.txt](definition.txt).
+> **Status:** early development. Chat completions work through one endpoint over several providers.
+> Health tracking, failover, queueing and the dashboard are not implemented yet, so a failing provider
+> still means a failed call. The full brief is in [definition.txt](definition.txt).
+
+## Quick start
+
+Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The example configuration uses
+simulated providers, so no API keys are needed.
+
+```sh
+uv sync
+cp .env.example .env
+uv run uvicorn --factory gateway.app:create_app
+```
+
+```sh
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "X-Tenant: acme" -H "X-Feature: search" -H "X-Request-ID: req-1" \
+  -d '{"model": "auto", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+An existing OpenAI client only needs a new base URL and the metadata headers:
+
+```python
+client = OpenAI(
+    base_url="http://localhost:8000/v1",
+    api_key="unused",
+    default_headers={"X-Tenant": "acme", "X-Feature": "search"},
+)
+client.chat.completions.create(
+    model="auto",
+    messages=[{"role": "user", "content": "Hello"}],
+    extra_headers={"X-Request-ID": "req-1"},
+)
+```
+
+## API
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /v1/chat/completions` | OpenAI compatible chat completion |
+| `GET /v1/models` | models that can be requested |
+| `GET /healthz` | whether the gateway process is up |
+
+`model` is either `auto`, which currently means the first configured provider, or an id from
+`/v1/models` such as `anthropic/claude-haiku-5-5`. The `X-Gateway-Provider` response header says who
+served the call. Errors use the OpenAI error body, with the kind of provider failure in `code`.
+
+Current limits:
+
+- No streaming. `"stream": true` is rejected with a 400.
+- Text and function tools only. Unknown request fields are rejected, because the body becomes arguments
+  of a LiteLLM call and some of those, like `api_base`, must not be in the caller's hands.
+- Optional parameters that a provider does not support are dropped for that provider.
+- The gateway does not authenticate callers. It trusts the metadata headers, so it belongs on a private
+  network.
 
 ## Request metadata
 
@@ -21,8 +76,8 @@ Values are identifiers: letters, digits, `.`, `_`, `:` and `-`, starting with a 
 
 ## Configuration
 
-Settings come from environment variables or a `.env` file. Copy [.env.example](.env.example) to
-start with simulated providers, which need no API keys.
+Settings come from environment variables or a `.env` file. See [.env.example](.env.example)
+for a working starting point.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -46,10 +101,7 @@ slow but healthy.
 
 ## Development
 
-Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
-
 ```sh
-uv sync
 uv run uvicorn --factory gateway.app:create_app --reload
 uv run pytest
 uv run ruff check . && uv run ruff format --check .

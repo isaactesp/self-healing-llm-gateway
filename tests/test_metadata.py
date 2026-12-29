@@ -10,8 +10,8 @@ from gateway.metadata import RequestMetadata, require_metadata
 
 
 @pytest.fixture
-def client() -> TestClient:
-    app = create_app()
+def client(providers) -> TestClient:
+    app = create_app(providers)
 
     @app.get("/probe")
     async def probe(metadata: Annotated[RequestMetadata, Depends(require_metadata)]) -> dict:
