@@ -6,18 +6,6 @@ traffic when one degrades and sends traffic back once it recovers.
 > **Status:** planning. Nothing is implemented yet; this README describes the intended design.
 > The full brief is in [definition.txt](definition.txt).
 
-```mermaid
-graph LR
-    client([client]) --> gateway[FastAPI gateway]
-    gateway --> breaker{circuit breakers}
-    breaker --> a[provider A]
-    breaker --> b[provider B]
-    breaker --> c[provider C]
-    gateway <-->|health windows, queue| redis[(Redis)]
-    gateway -->|/metrics| prometheus[Prometheus]
-    prometheus --> grafana[Grafana]
-```
-
 ## Planned stack
 
 Python, FastAPI, LiteLLM, Redis, Prometheus, Grafana
