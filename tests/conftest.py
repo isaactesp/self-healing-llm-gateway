@@ -1,10 +1,13 @@
 import os
+from collections.abc import Iterator
 
 import pytest
+from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
 
 from gateway.app import create_app
 from gateway.config import DEFAULT_MODELS
+from gateway.health import HealthStore
 from gateway.providers import SimulatedProvider
 
 
@@ -29,5 +32,12 @@ def providers() -> list[SimulatedProvider]:
 
 
 @pytest.fixture
-def client(providers) -> TestClient:
-    return TestClient(create_app(providers), raise_server_exceptions=False)
+def health() -> HealthStore:
+    return HealthStore(FakeAsyncRedis(decode_responses=True))
+
+
+@pytest.fixture
+def client(providers, health) -> Iterator[TestClient]:
+    # Entered as a context manager so that all requests share one event loop, as in production.
+    with TestClient(create_app(providers, health), raise_server_exceptions=False) as client:
+        yield client

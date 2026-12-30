@@ -1,21 +1,37 @@
 """Application factory."""
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from gateway.chat import create_router
 from gateway.config import Settings
 from gateway.errors import install_error_handlers
+from gateway.health import HealthStore, connect
+from gateway.monitoring import MonitoredProvider
 from gateway.providers import Provider, build_providers
 
 
-def create_app(providers: Sequence[Provider] | None = None) -> FastAPI:
-    """Build the service. Providers come from the environment unless they are passed in."""
+def create_app(
+    providers: Sequence[Provider] | None = None, health: HealthStore | None = None
+) -> FastAPI:
+    """Build the service. Whatever is not passed in comes from the environment."""
+    settings = Settings()
     if providers is None:
-        providers = build_providers(Settings())
+        providers = build_providers(settings)
+    if health is None:
+        health = HealthStore(
+            connect(settings.redis_url), window_seconds=settings.health_window_seconds
+        )
+    providers = [MonitoredProvider(provider, health) for provider in providers]
 
-    app = FastAPI(title="Self-healing LLM gateway")
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        await health.close()
+
+    app = FastAPI(title="Self-healing LLM gateway", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(create_router(providers))
 

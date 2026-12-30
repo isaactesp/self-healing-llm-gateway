@@ -13,6 +13,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from gateway.providers.base import ErrorKind
 
@@ -26,6 +28,8 @@ _CALLER_OUTCOMES = {ErrorKind.INVALID_REQUEST.value, ErrorKind.CONTENT_FILTER.va
 # Most failures are quick, so counting them would make a broken provider look fast. Timeouts are
 # the exception: leaving them out would hide exactly the calls that were too slow.
 _TIMED_OUTCOMES = {SUCCESS, ErrorKind.TIMEOUT.value}
+
+_REDIS_TIMEOUT_SECONDS = 0.25
 
 _SLICES = 12
 _BUCKET_GROWTH = 1.1
@@ -58,6 +62,19 @@ class ProviderHealth:
         return self.outcomes.get(SUCCESS, 0) / self.rated_calls
 
 
+def connect(url: str) -> Redis:
+    """Create the Redis client. The connection itself is only opened when it is first used."""
+    return Redis.from_url(
+        url,
+        decode_responses=True,
+        # Redis is touched on every model call. When it is down that must cost the caller a
+        # moment, not the several seconds of the client's own timeouts and retries.
+        socket_connect_timeout=_REDIS_TIMEOUT_SECONDS,
+        socket_timeout=_REDIS_TIMEOUT_SECONDS,
+        retry=Retry(NoBackoff(), 0),
+    )
+
+
 class HealthStore:
     def __init__(
         self,
@@ -66,7 +83,7 @@ class HealthStore:
         window_seconds: float = 60,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        """`redis` has to be created with decode_responses=True."""
+        """`redis` has to decode responses, as the client made by `connect` does."""
         self._redis = redis
         self._slice_seconds = window_seconds / _SLICES
         self._ttl_ms = math.ceil((window_seconds + self._slice_seconds) * 1000)

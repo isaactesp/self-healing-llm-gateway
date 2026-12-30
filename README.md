@@ -4,17 +4,19 @@ One service in front of several LLM providers. It tracks the health of each prov
 traffic when one degrades and sends traffic back once it recovers.
 
 > **Status:** early development. Chat completions work through one endpoint over several providers.
-> Health tracking, failover, queueing and the dashboard are not implemented yet, so a failing provider
-> still means a failed call. The full brief is in [definition.txt](definition.txt).
+> The health of each provider is recorded but not acted on yet: failover, queueing and the dashboard are
+> missing, so a failing provider still means a failed call. The full brief is in [definition.txt](definition.txt).
 
 ## Quick start
 
-Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The example configuration uses
-simulated providers, so no API keys are needed.
+Requires Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and a Redis server, which the
+included compose file can start. The example configuration uses simulated providers, so no API keys
+are needed.
 
 ```sh
 uv sync
 cp .env.example .env
+docker compose up -d
 uv run uvicorn --factory gateway.app:create_app
 ```
 
@@ -84,6 +86,8 @@ for a working starting point.
 | `GATEWAY_MODE` | `live` | `live` calls real providers, `simulated` answers with canned text |
 | `GATEWAY_PROVIDERS` | `openai,anthropic,gemini` | providers to load, in order |
 | `GATEWAY_REQUEST_TIMEOUT_SECONDS` | `60` | limit for one whole provider call |
+| `GATEWAY_REDIS_URL` | `redis://localhost:6379/0` | where provider health is kept |
+| `GATEWAY_HEALTH_WINDOW_SECONDS` | `60` | how far back provider health looks |
 | `<NAME>_API_KEY` | | required in live mode for every provider in the list |
 | `<NAME>_MODEL` | see `.env.example` | model to use on that provider |
 | `<NAME>_BASE_URL` | the provider's own | useful for proxies and tests |
@@ -98,6 +102,20 @@ limit, timeout, connection, server error, content filter, auth, invalid request 
 comes from the original HTTP error, because LiteLLM's exception classes differ between providers for
 the same failure. LiteLLM's own retries are turned off, since they would make a failing provider look
 slow but healthy.
+
+## Provider health
+
+Every provider call is recorded in Redis, in a window that covers the last minute by default.
+Restarting the gateway does not reset it, and several gateways on the same Redis share one view.
+
+- **Success rate** leaves out invalid requests and content filter rejections. The provider answered
+  those correctly, and a caller sending broken requests should not make it look unhealthy.
+- **p50, p95 and p99 latency** cover successful calls and timeouts. Other failures tend to be quick and
+  would make a broken provider look fast.
+- **Precision:** the window moves in twelfths of its length, and percentiles are at most 10% above the
+  real value. In exchange, memory in Redis does not grow with traffic.
+- **Without Redis** calls are still answered. Their health is not recorded, a warning is logged, and
+  each call can take up to a quarter of a second longer if Redis hangs instead of refusing.
 
 ## Development
 

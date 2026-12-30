@@ -1,0 +1,11 @@
+services:
+  redis:
+    image: redis:8-alpine
+    ports:
+      # Only reachable from this machine, because it has no password.
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+
+volumes:
+  redis-data:

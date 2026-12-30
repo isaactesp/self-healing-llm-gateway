@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     mode: Literal["live", "simulated"] = "live"
     providers: Annotated[tuple[str, ...], NoDecode] = tuple(DEFAULT_MODELS)
     request_timeout_seconds: float = Field(default=60, gt=0)
+    redis_url: str = "redis://localhost:6379/0"
+    health_window_seconds: float = Field(default=60, ge=1)
 
     @field_validator("providers", mode="before")
     @classmethod
