@@ -1,4 +1,5 @@
 import os
+import socket
 from collections.abc import Iterator
 
 import pytest
@@ -41,3 +42,13 @@ def client(providers, health) -> Iterator[TestClient]:
     # Entered as a context manager so that all requests share one event loop, as in production.
     with TestClient(create_app(providers, health), raise_server_exceptions=False) as client:
         yield client
+
+
+@pytest.fixture(params=["refuses", "hangs"])
+def broken_redis_url(request) -> Iterator[str]:
+    """An address where Redis is down, or accepts connections and then never answers."""
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        if request.param == "hangs":
+            server.listen()
+        yield f"redis://127.0.0.1:{server.getsockname()[1]}/0"

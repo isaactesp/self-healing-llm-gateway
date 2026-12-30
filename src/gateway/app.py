@@ -9,6 +9,7 @@ from gateway.chat import create_router
 from gateway.config import Settings
 from gateway.errors import install_error_handlers
 from gateway.health import HealthStore, connect
+from gateway.metrics import Metrics, create_metrics_router
 from gateway.monitoring import MonitoredProvider
 from gateway.providers import Provider, build_providers
 
@@ -24,7 +25,9 @@ def create_app(
         health = HealthStore(
             connect(settings.redis_url), window_seconds=settings.health_window_seconds
         )
-    providers = [MonitoredProvider(provider, health) for provider in providers]
+    names = [provider.name for provider in providers]
+    metrics = Metrics(names)
+    providers = [MonitoredProvider(provider, health, metrics) for provider in providers]
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -34,6 +37,7 @@ def create_app(
     app = FastAPI(title="Self-healing LLM gateway", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(create_router(providers))
+    app.include_router(create_metrics_router(metrics, health, names))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

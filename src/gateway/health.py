@@ -3,7 +3,7 @@
 The window is cut into slices and each slice is one Redis hash of counters, which expires on its
 own. Memory and read cost therefore depend on the length of the window and not on the traffic.
 The price is that latencies are counted in buckets, so percentiles are approximate: at most
-10% above the real value and never below it.
+10% above the real value and never below it. Anything under a millisecond counts as one.
 """
 
 import math

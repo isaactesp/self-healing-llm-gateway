@@ -4,8 +4,9 @@ One service in front of several LLM providers. It tracks the health of each prov
 traffic when one degrades and sends traffic back once it recovers.
 
 > **Status:** early development. Chat completions work through one endpoint over several providers.
-> The health of each provider is recorded but not acted on yet: failover, queueing and the dashboard are
-> missing, so a failing provider still means a failed call. The full brief is in [definition.txt](definition.txt).
+> The health of each provider is measured but not acted on yet: failover, queueing and the dashboard are
+> missing, so a failing provider still means a failed call. The providers have been tested
+> against local fakes of their APIs, not yet with real accounts. The full brief is in [definition.txt](definition.txt).
 
 ## Quick start
 
@@ -49,6 +50,7 @@ client.chat.completions.create(
 | `POST /v1/chat/completions` | OpenAI compatible chat completion |
 | `GET /v1/models` | models that can be requested |
 | `GET /healthz` | whether the gateway process is up |
+| `GET /metrics` | metrics for Prometheus |
 
 `model` is either `auto`, which currently means the first configured provider, or an id from
 `/v1/models` such as `anthropic/claude-haiku-5-5`. The `X-Gateway-Provider` response header says who
@@ -60,8 +62,8 @@ Current limits:
 - Text and function tools only. Unknown request fields are rejected, because the body becomes arguments
   of a LiteLLM call and some of those, like `api_base`, must not be in the caller's hands.
 - Optional parameters that a provider does not support are dropped for that provider.
-- The gateway does not authenticate callers. It trusts the metadata headers, so it belongs on a private
-  network.
+- The gateway does not authenticate callers. It trusts the metadata headers and `/metrics` is open, so it
+  belongs on a private network.
 
 ## Request metadata
 
@@ -113,9 +115,24 @@ Restarting the gateway does not reset it, and several gateways on the same Redis
 - **p50, p95 and p99 latency** cover successful calls and timeouts. Other failures tend to be quick and
   would make a broken provider look fast.
 - **Precision:** the window moves in twelfths of its length, and percentiles are at most 10% above the
-  real value. In exchange, memory in Redis does not grow with traffic.
+  real value, with one millisecond as the minimum. In exchange, memory in Redis does not grow with traffic.
 - **Without Redis** calls are still answered. Their health is not recorded, a warning is logged, and
   each call can take up to a quarter of a second longer if Redis hangs instead of refusing.
+
+## Metrics
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `gateway_provider_calls_total` | `provider`, `outcome` | calls made by this process |
+| `gateway_provider_call_duration_seconds` | `provider` | histogram of successful calls and timeouts |
+| `gateway_provider_window_calls` | `provider`, `outcome` | calls within the health window |
+| `gateway_provider_window_success_rate` | `provider` | from 0 to 1, absent without calls |
+| `gateway_provider_window_latency_seconds` | `provider`, `quantile` | p50, p95 and p99, absent without calls |
+| `gateway_health_store_up` | | 0 when provider health could not be read from Redis |
+
+`outcome` is `success` or one of the error kinds above. The window metrics come from Redis, so every
+gateway reports the same values: aggregate them with `max`, not `sum`. Counters live in the process,
+so run uvicorn with a single worker. To scale, start more gateways and scrape each one.
 
 ## Development
 
@@ -131,8 +148,8 @@ Python, FastAPI, LiteLLM, Redis, Prometheus, Grafana
 
 ## Roadmap
 
-- [ ] **Single entry point:** OpenAI compatible API over at least three providers, with tenant, feature and request id required on every call
-- [ ] **Provider health:** success rate, latency percentiles and error types in a sliding window, exposed to Prometheus
+- [x] **Single entry point:** OpenAI compatible API over at least three providers, with tenant, feature and request id required on every call
+- [x] **Provider health:** success rate, latency percentiles and error types in a sliding window, exposed to Prometheus
 - [ ] **Automatic failover:** a circuit breaker per provider, half open probes, preference lists per request class and hedged requests
 - [ ] **Deferrable work:** Redis queue with backoff, jitter and idempotency keys
 - [ ] **Dashboard and chaos test:** Grafana board, plus fault injection to prove that failover works

@@ -1,5 +1,4 @@
 import asyncio
-import socket
 import time
 
 import pytest
@@ -7,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from gateway.app import create_app
 from gateway.health import SUCCESS, HealthStore, connect
+from gateway.metrics import Metrics
 from gateway.monitoring import MonitoredProvider
 from gateway.providers import ErrorKind, ProviderError, SimulatedProvider
 
@@ -16,7 +16,7 @@ BODY = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
 
 def test_calls_are_recorded_with_their_outcome_and_latency(health):
     provider = SimulatedProvider("openai", "test-model", latency_seconds=0.05)
-    monitored = MonitoredProvider(provider, health)
+    monitored = MonitoredProvider(provider, health, Metrics(["openai"]))
 
     async def scenario():
         await monitored.complete({})
@@ -43,16 +43,6 @@ def test_requests_that_never_reach_a_provider_are_not_recorded(client, health, m
     client.post(URL, json=BODY | {"model": "nope"}, headers=metadata_headers)
 
     assert client.portal.call(health.read, "openai").outcomes == {}
-
-
-@pytest.fixture(params=["refuses", "hangs"])
-def broken_redis_url(request):
-    """An address where Redis is down, or accepts connections and then never answers."""
-    with socket.socket() as server:
-        server.bind(("127.0.0.1", 0))
-        if request.param == "hangs":
-            server.listen()
-        yield f"redis://127.0.0.1:{server.getsockname()[1]}/0"
 
 
 def test_calls_are_answered_quickly_without_redis(

@@ -7,6 +7,7 @@ from typing import Any
 from redis.exceptions import RedisError
 
 from gateway.health import SUCCESS, HealthStore
+from gateway.metrics import Metrics
 from gateway.providers import Provider, ProviderError
 
 logger = logging.getLogger(__name__)
@@ -15,11 +16,12 @@ logger = logging.getLogger(__name__)
 class MonitoredProvider:
     """A provider that behaves like the one it wraps and records how every call went."""
 
-    def __init__(self, provider: Provider, health: HealthStore) -> None:
+    def __init__(self, provider: Provider, health: HealthStore, metrics: Metrics) -> None:
         self.name = provider.name
         self.model = provider.model
         self._provider = provider
         self._health = health
+        self._metrics = metrics
 
     async def complete(self, params: dict[str, Any]) -> dict[str, Any]:
         started = time.perf_counter()
@@ -32,6 +34,7 @@ class MonitoredProvider:
         return answer
 
     async def _record(self, outcome: str, latency_seconds: float) -> None:
+        self._metrics.observe_call(self.name, outcome, latency_seconds)
         try:
             await self._health.record(self.name, outcome, latency_seconds)
         except RedisError as error:
