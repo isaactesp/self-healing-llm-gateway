@@ -119,6 +119,15 @@ class CircuitBreaker:
             and health.failed_calls / health.rated_calls >= policy.error_rate
         ):
             return TripReason.ERROR_RATE
+        # Overtaken calls are cancelled long before the latency budget. Without this, a provider
+        # that hangs would have all its calls hedged, at double the cost, and never be given up.
+        judged_calls = health.rated_calls + health.overtaken_calls
+        if (
+            health.overtaken_calls
+            and judged_calls >= policy.min_calls
+            and (health.failed_calls + health.overtaken_calls) / judged_calls >= policy.error_rate
+        ):
+            return TripReason.LATENCY
         if (
             health.p95 is not None
             and health.timed_calls >= max(policy.min_calls, _MIN_CALLS_FOR_P95)

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 
-from gateway.health import OUTCOMES, SUCCESS, HealthStore, ProviderHealth
+from gateway.health import OUTCOMES, OVERTAKEN, SUCCESS, HealthStore, ProviderHealth
 from gateway.providers import ErrorKind
 
 
@@ -83,6 +83,20 @@ def test_errors_of_the_caller_do_not_lower_the_success_rate(store):
 
     assert health.rated_calls == 4
     assert health.success_rate == 0.75
+
+
+def test_overtaken_calls_count_as_slow_but_not_as_failed(store):
+    async def scenario():
+        await store.record("openai", SUCCESS, 0.1)
+        for _ in range(3):
+            await store.record("openai", OVERTAKEN, 0.5)
+        return await store.read("openai")
+
+    health = asyncio.run(scenario())
+
+    assert health.success_rate == 1
+    assert health.overtaken_calls == 3
+    assert health.p50 >= 0.5
 
 
 def test_percentiles_are_at_most_ten_percent_above_the_real_value(store):

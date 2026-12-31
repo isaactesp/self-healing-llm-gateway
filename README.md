@@ -116,10 +116,11 @@ slow but healthy.
 ## Request classes and failover
 
 A class is a kind of request with its own list of providers in order of preference, because a cheap
-classification and a long text should not fail over the same way. Callers use its name as `model`:
+classification and a long text should not fail over the same way. Callers use its name as `model`.
+In `.env` they go on one line of JSON:
 
-```sh
-GATEWAY_CLASSES={"classification": {"providers": ["gemini", "openai", "anthropic"]}, "generation": {"providers": ["anthropic", "openai"]}}
+```ini
+GATEWAY_CLASSES={"classification": {"providers": ["gemini", "openai", "anthropic"], "hedge_after_ms": 1500}, "generation": {"providers": ["anthropic", "openai"]}}
 ```
 
 `auto` is the class that always exists. It goes through every provider in the order of
@@ -133,6 +134,27 @@ GATEWAY_CLASSES={"classification": {"providers": ["gemini", "openai", "anthropic
 - When every provider in the list fails, the caller gets a 503 that says what happened to each one.
 - A call that timed out may still be finished and billed by the provider that was given up on.
 
+## Hedged requests
+
+For classes where latency matters, `hedge_after_ms` puts a limit on how long a request depends on one
+provider. If there is no answer by then, the next provider is asked too, the first answer wins and
+the other call is cancelled. It is off unless a class sets it.
+
+**What it costs.** A hedged request is paid up to twice, because a provider may bill a call that was
+cancelled halfway. The delay decides how often that happens:
+
+- Near the p95 latency of the class, about one request in twenty is hedged, which adds about 5% of calls.
+- Near the median, half of them are, which adds about 50%.
+
+`gateway_hedges_total` says how many second calls were made and how many were worth it. There is never more
+than one per request. Take the delay from the latencies of your own providers: the value in the
+example is only a starting point.
+
+A provider that is overtaken did not fail, so its success rate stays the same, but it was too slow. When
+overtaken and failed calls together reach the error rate limit, its circuit opens for every class.
+Otherwise a provider that hangs would be hedged on every call for as long as the problem lasts. This
+is also why a delay below the usual latency of a provider takes it out of service.
+
 ## Provider health
 
 Every provider call is recorded in Redis, in a window that covers the last minute by default.
@@ -140,8 +162,9 @@ Restarting the gateway does not reset it, and several gateways on the same Redis
 
 - **Success rate** leaves out invalid requests and content filter rejections. The provider answered
   those correctly, and a caller sending broken requests should not make it look unhealthy.
-- **p50, p95 and p99 latency** cover successful calls and timeouts. Other failures tend to be quick and
-  would make a broken provider look fast.
+- **p50, p95 and p99 latency** cover successful calls, timeouts and calls overtaken by a hedge, which
+  count with the time they had taken until then. Other failures tend to be quick and would make a
+  broken provider look fast.
 - **Precision:** the window moves in twelfths of its length, and percentiles are at most 10% above the
   real value, with one millisecond as the minimum. In exchange, memory in Redis does not grow with traffic.
 - **Without Redis** calls are still answered. Their health is not recorded, a warning is logged, and
@@ -152,8 +175,8 @@ Restarting the gateway does not reset it, and several gateways on the same Redis
 Each provider has a circuit that decides whether it may be called.
 
 - **Closed:** calls go through. The circuit opens when the error rate or the p95 latency in the health
-  window goes over its limit. Judging latency takes at least 20 calls, because with fewer the p95 is
-  just the slowest one.
+  window goes over its limit, or when hedges overtake too many calls. Judging by p95 takes at least 20
+  calls, because with fewer it is just the slowest one.
 - **Open:** calls go to the next provider for 30 seconds by default. Where there is none, they are
   refused at once with a 503 and a `Retry-After` header.
 - **Half open:** one in ten calls is used as a probe, one at a time, and the rest keep going to the next
@@ -173,17 +196,20 @@ Things worth knowing when operating it:
 | Metric | Labels | Meaning |
 | --- | --- | --- |
 | `gateway_provider_calls_total` | `provider`, `outcome` | calls made by this process |
-| `gateway_provider_call_duration_seconds` | `provider` | histogram of successful calls and timeouts |
+| `gateway_provider_call_duration_seconds` | `provider` | histogram of successful calls, timeouts and overtaken calls |
 | `gateway_provider_window_calls` | `provider`, `outcome` | calls within the health window |
 | `gateway_provider_window_success_rate` | `provider` | from 0 to 1, absent without calls |
 | `gateway_provider_window_latency_seconds` | `provider`, `quantile` | p50, p95 and p99, absent without calls |
 | `gateway_circuit_state` | `provider` | 0 closed, 1 half open, 2 open |
 | `gateway_circuit_trips_total` | `provider`, `reason` | times a circuit opened: `error_rate`, `latency` or `probe_failed` |
 | `gateway_failovers_total` | `from_provider`, `to_provider`, `reason` | requests answered by another provider: `reason` is `circuit_open` or an error kind |
+| `gateway_hedges_total` | `request_class`, `result` | second calls: `won` if their answer was used, `lost` if not |
 | `gateway_health_store_up` | | 0 when provider health could not be read from Redis |
 
-`outcome` is `success` or one of the error kinds above. The window metrics come from Redis, so every
-gateway reports the same values: aggregate them with `max`, not `sum`. Counters live in the process,
+`outcome` is `success`, `overtaken` or one of the error kinds above. A second call that is cancelled
+because the first one answered has no outcome and only shows up as a lost hedge.
+
+The window metrics come from Redis, so every gateway reports the same values: aggregate them with `max`, not `sum`. Counters live in the process,
 so run uvicorn with a single worker. To scale, start more gateways and scrape each one.
 
 ## Development
@@ -202,7 +228,7 @@ Python, FastAPI, LiteLLM, Redis, Prometheus, Grafana
 
 - [x] **Single entry point:** OpenAI compatible API over at least three providers, with tenant, feature and request id required on every call
 - [x] **Provider health:** success rate, latency percentiles and error types in a sliding window, exposed to Prometheus
-- [ ] **Automatic failover:** a circuit breaker per provider, half open probes, preference lists per request class and hedged requests
+- [x] **Automatic failover:** a circuit breaker per provider, half open probes, preference lists per request class and hedged requests
 - [ ] **Deferrable work:** Redis queue with backoff, jitter and idempotency keys
 - [ ] **Dashboard and chaos test:** Grafana board, plus fault injection to prove that failover works
 

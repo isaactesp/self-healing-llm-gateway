@@ -16,6 +16,7 @@ from redis.exceptions import RedisError
 from gateway.breaker import CircuitBreaker, CircuitState, TripReason
 from gateway.health import (
     OUTCOMES,
+    OVERTAKEN,
     SUCCESS,
     HealthStore,
     ProviderHealth,
@@ -35,7 +36,11 @@ _CIRCUIT_VALUES = {CircuitState.CLOSED: 0, CircuitState.HALF_OPEN: 1, CircuitSta
 CIRCUIT_OPEN = "circuit_open"
 _FAILOVER_REASONS = (
     CIRCUIT_OPEN,
-    *(outcome for outcome in OUTCOMES if outcome != SUCCESS and not is_caller_error(outcome)),
+    *(
+        outcome
+        for outcome in OUTCOMES
+        if outcome not in (SUCCESS, OVERTAKEN) and not is_caller_error(outcome)
+    ),
 )
 
 
@@ -51,7 +56,7 @@ class Metrics:
         )
         self._duration = Histogram(
             "gateway_provider_call_duration_seconds",
-            "Duration of successful calls and timeouts.",
+            "Duration of successful calls, timeouts and overtaken calls.",
             ["provider"],
             buckets=_LATENCY_BUCKETS,
             registry=self.registry,
@@ -97,6 +102,12 @@ class Metrics:
             ["from_provider", "to_provider", "reason"],
             registry=self.registry,
         )
+        self._hedges = Counter(
+            "gateway_hedges",
+            "Second calls made because the first was slow, by whether their answer was used.",
+            ["request_class", "result"],
+            registry=self.registry,
+        )
         # Series exist from the start. Otherwise the first error of a kind would appear as a
         # series that starts at 1, and Prometheus would not see an increase.
         for name in provider_names:
@@ -124,6 +135,13 @@ class Metrics:
 
     def observe_failover(self, from_provider: str, to_provider: str, reason: str) -> None:
         self._failovers.labels(from_provider, to_provider, reason).inc()
+
+    def prepare_hedges(self, request_class: str) -> None:
+        for result in ("won", "lost"):
+            self._hedges.labels(request_class, result)
+
+    def observe_hedge(self, request_class: str, *, won: bool) -> None:
+        self._hedges.labels(request_class, "won" if won else "lost").inc()
 
     def render(self, window: Mapping[str, ProviderHealth] | None) -> bytes:
         """Text for one scrape. `window` is None when Redis could not be read."""

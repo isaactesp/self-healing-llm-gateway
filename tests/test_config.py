@@ -65,6 +65,11 @@ def test_classes_are_read_as_json(monkeypatch):
         ('{"cheap": {"providers": []}}', "at least 1 item"),
         ('{"cheap": {"providers": ["mistral"]}}', "unknown providers: \\['mistral'\\]"),
         ('{"cheap": {"providers": ["openai", "openai"]}}', "lists a provider twice"),
+        (
+            '{"cheap": {"providers": ["openai"], "hedge_after_ms": 500}}',
+            "needs a second provider to hedge with",
+        ),
+        ('{"cheap": {"providers": ["openai", "gemini"], "hedge_after_ms": 0}}', "greater than 0"),
         ('{"openai/cheap": {"providers": ["openai"]}}', "class name"),
         ('{"cheap": {"provider": ["openai"]}}', "Field required"),
     ],

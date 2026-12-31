@@ -25,6 +25,9 @@ class RequestClass(BaseModel):
     providers: tuple[str, ...] = Field(min_length=1)
     """Names of configured providers, the preferred one first."""
 
+    hedge_after_ms: int | None = Field(default=None, gt=0)
+    """Ask a second provider when the first has not answered by then. None never does."""
+
 
 class ProviderSettings(BaseSettings):
     """Settings of one provider. Its name is the prefix, as in OPENAI_API_KEY."""
@@ -83,6 +86,8 @@ class Settings(BaseSettings):
                 raise ValueError(f"class {name} lists unknown providers: {sorted(unknown)}")
             if len(set(listed)) != len(listed):
                 raise ValueError(f"class {name} lists a provider twice")
+            if request_class.hedge_after_ms is not None and len(listed) < 2:
+                raise ValueError(f"class {name} needs a second provider to hedge with")
         return self
 
 

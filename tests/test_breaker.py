@@ -1,7 +1,7 @@
 import pytest
 
 from gateway.breaker import BreakerPolicy, CircuitBreaker, CircuitState, TripReason
-from gateway.health import SUCCESS, ProviderHealth
+from gateway.health import OVERTAKEN, SUCCESS, ProviderHealth
 
 POLICY = BreakerPolicy(
     error_rate=0.5,
@@ -49,6 +49,10 @@ def half_open(breaker, clock) -> CircuitBreaker:
         (ProviderHealth(outcomes={"server_error": 9}), None),
         # Errors of the caller are neither failures nor calls to judge by.
         (ProviderHealth(outcomes={"server_error": 9, "invalid_request": 50}), None),
+        # Losing half of the calls to a faster provider is being too slow.
+        (ProviderHealth(outcomes={SUCCESS: 5, OVERTAKEN: 5}, p95=0.5), TripReason.LATENCY),
+        (ProviderHealth(outcomes={SUCCESS: 6, OVERTAKEN: 4}, p95=0.5), None),
+        (ProviderHealth(outcomes={OVERTAKEN: 9}, p95=0.5), None),
         (ProviderHealth(outcomes={SUCCESS: 20}, p95=5.1), TripReason.LATENCY),
         (ProviderHealth(outcomes={SUCCESS: 20}, p95=5), None),
         (ProviderHealth(outcomes={SUCCESS: 19}, p95=60), None),

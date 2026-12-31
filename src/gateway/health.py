@@ -19,15 +19,18 @@ from redis.backoff import NoBackoff
 from gateway.providers.base import ErrorKind
 
 SUCCESS = "success"
-OUTCOMES = (SUCCESS, *(kind.value for kind in ErrorKind))
+# Cancelled because another provider was asked later and still answered first.
+OVERTAKEN = "overtaken"
+OUTCOMES = (SUCCESS, *(kind.value for kind in ErrorKind), OVERTAKEN)
 
 # The provider did its job here, it is the request that was not acceptable. A caller sending
 # broken requests must not be able to make a provider look unhealthy.
 _CALLER_OUTCOMES = {ErrorKind.INVALID_REQUEST.value, ErrorKind.CONTENT_FILTER.value}
 
-# Most failures are quick, so counting them would make a broken provider look fast. Timeouts are
-# the exception: leaving them out would hide exactly the calls that were too slow.
-_TIMED_OUTCOMES = {SUCCESS, ErrorKind.TIMEOUT.value}
+# Most failures are quick, so counting them would make a broken provider look fast. Timeouts and
+# overtaken calls are the exception: leaving them out would hide exactly the calls that were too
+# slow. What is known of an overtaken call is only that it would have taken longer.
+_TIMED_OUTCOMES = {SUCCESS, ErrorKind.TIMEOUT.value, OVERTAKEN}
 
 _REDIS_TIMEOUT_SECONDS = 0.25
 
@@ -55,12 +58,17 @@ class ProviderHealth:
 
     @property
     def rated_calls(self) -> int:
-        """Calls that say something about the provider."""
-        return sum(n for outcome, n in self.outcomes.items() if outcome not in _CALLER_OUTCOMES)
+        """Calls that the provider had the chance to get right or wrong."""
+        unrated = _CALLER_OUTCOMES | {OVERTAKEN}
+        return sum(n for outcome, n in self.outcomes.items() if outcome not in unrated)
 
     @property
     def failed_calls(self) -> int:
         return self.rated_calls - self.outcomes.get(SUCCESS, 0)
+
+    @property
+    def overtaken_calls(self) -> int:
+        return self.outcomes.get(OVERTAKEN, 0)
 
     @property
     def timed_calls(self) -> int:

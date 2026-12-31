@@ -28,12 +28,12 @@ class MonitoredProvider:
         try:
             answer = await self._provider.complete(params)
         except ProviderError as error:
-            await self._record(error.kind.value, time.perf_counter() - started)
+            await self.record(error.kind.value, time.perf_counter() - started)
             raise
-        await self._record(SUCCESS, time.perf_counter() - started)
+        await self.record(SUCCESS, time.perf_counter() - started)
         return answer
 
-    async def _record(self, outcome: str, latency_seconds: float) -> None:
+    async def record(self, outcome: str, latency_seconds: float) -> None:
         self._metrics.observe_call(self.name, outcome, latency_seconds)
         try:
             await self._health.record(self.name, outcome, latency_seconds)

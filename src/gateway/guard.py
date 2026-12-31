@@ -1,5 +1,6 @@
 """Keeps calls away from providers whose circuit is open."""
 
+import asyncio
 import logging
 import time
 from typing import Any
@@ -7,7 +8,7 @@ from typing import Any
 from redis.exceptions import RedisError
 
 from gateway.breaker import CircuitBreaker, CircuitOpenError, CircuitState
-from gateway.health import HealthStore, is_caller_error
+from gateway.health import OVERTAKEN, HealthStore, is_caller_error
 from gateway.metrics import Metrics
 from gateway.monitoring import MonitoredProvider
 from gateway.providers import ProviderError
@@ -40,11 +41,17 @@ class GuardedProvider:
         metrics.watch_circuit(self.name, breaker)
 
     async def complete(
-        self, params: dict[str, Any], *, has_alternative: bool = False
+        self,
+        params: dict[str, Any],
+        *,
+        has_alternative: bool = False,
+        overtaken: asyncio.Event | None = None,
     ) -> dict[str, Any]:
         """Like any provider, but raises CircuitOpenError instead of calling an unhealthy one.
 
         `has_alternative` says that the caller can use another provider if this one refuses.
+        `overtaken` is set by a caller that cancels the call because another provider was faster,
+        which counts against this one. Being cancelled for any other reason does not.
         """
         is_probe = self._breaker.try_probe(has_alternative=has_alternative)
         if not is_probe and self._breaker.state is not CircuitState.CLOSED:
@@ -60,6 +67,11 @@ class GuardedProvider:
         except ProviderError as error:
             if not is_caller_error(error.kind):
                 healthy = False
+            raise
+        except asyncio.CancelledError:
+            if overtaken is not None and overtaken.is_set():
+                healthy = False
+                await self._provider.record(OVERTAKEN, time.perf_counter() - started)
             raise
         finally:
             if is_probe:
