@@ -5,9 +5,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from gateway.breaker import BreakerPolicy, CircuitBreaker
 from gateway.chat import create_router
 from gateway.config import Settings
 from gateway.errors import install_error_handlers
+from gateway.guard import GuardedProvider
 from gateway.health import HealthStore, connect
 from gateway.metrics import Metrics, create_metrics_router
 from gateway.monitoring import MonitoredProvider
@@ -27,7 +29,20 @@ def create_app(
         )
     names = [provider.name for provider in providers]
     metrics = Metrics(names)
-    providers = [MonitoredProvider(provider, health, metrics) for provider in providers]
+    policy = BreakerPolicy(
+        error_rate=settings.breaker_error_rate,
+        min_calls=settings.breaker_min_calls,
+        p95_seconds=settings.breaker_p95_seconds,
+        open_seconds=settings.breaker_open_seconds,
+        probe_ratio=settings.breaker_probe_ratio,
+        probe_successes=settings.breaker_probe_successes,
+    )
+    guarded = [
+        GuardedProvider(
+            MonitoredProvider(provider, health, metrics), CircuitBreaker(policy), health, metrics
+        )
+        for provider in providers
+    ]
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -36,7 +51,7 @@ def create_app(
 
     app = FastAPI(title="Self-healing LLM gateway", lifespan=lifespan)
     install_error_handlers(app)
-    app.include_router(create_router(providers))
+    app.include_router(create_router(guarded))
     app.include_router(create_metrics_router(metrics, health, names))
 
     @app.get("/healthz")

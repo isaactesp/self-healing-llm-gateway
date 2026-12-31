@@ -144,3 +144,18 @@ def test_every_key_expires(server, store):
 
     assert len(ttls) == 1
     assert 60_000 < ttls[0] <= 65_000
+
+
+def test_a_reading_can_leave_out_everything_before_a_moment(store, clock):
+    async def scenario():
+        await store.record("openai", ErrorKind.SERVER_ERROR, 0.1)
+        since = store.now()
+        nothing_yet = await store.read("openai", since=since)
+        clock.now += 5
+        await store.record("openai", SUCCESS, 0.1)
+        return nothing_yet, await store.read("openai", since=since)
+
+    nothing_yet, health = asyncio.run(scenario())
+
+    assert nothing_yet == ProviderHealth()
+    assert health.outcomes == {SUCCESS: 1}

@@ -40,6 +40,10 @@ def counts_for_latency(outcome: str) -> bool:
     return outcome in _TIMED_OUTCOMES
 
 
+def is_caller_error(outcome: str) -> bool:
+    return outcome in _CALLER_OUTCOMES
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderHealth:
     """What happened to the calls of one provider within the window."""
@@ -53,6 +57,15 @@ class ProviderHealth:
     def rated_calls(self) -> int:
         """Calls that say something about the provider."""
         return sum(n for outcome, n in self.outcomes.items() if outcome not in _CALLER_OUTCOMES)
+
+    @property
+    def failed_calls(self) -> int:
+        return self.rated_calls - self.outcomes.get(SUCCESS, 0)
+
+    @property
+    def timed_calls(self) -> int:
+        """Calls that the percentiles are made of."""
+        return sum(n for outcome, n in self.outcomes.items() if counts_for_latency(outcome))
 
     @property
     def success_rate(self) -> float | None:
@@ -99,10 +112,18 @@ class HealthStore:
             pipe.pexpire(key, self._ttl_ms)
             await pipe.execute()
 
-    async def read(self, provider: str) -> ProviderHealth:
+    def now(self) -> float:
+        """The time by this store's clock, to be used as `since`."""
+        return self._clock()
+
+    async def read(self, provider: str, *, since: float = 0) -> ProviderHealth:
+        """Health within the window, or only in the slices that began after `since`."""
         current = self._current_slice()
+        first = max(current - _SLICES + 1, math.floor(since / self._slice_seconds) + 1)
+        if first > current:
+            return ProviderHealth()
         async with self._redis.pipeline(transaction=False) as pipe:
-            for index in range(current - _SLICES + 1, current + 1):
+            for index in range(first, current + 1):
                 pipe.hgetall(self._key(provider, index))
             slices = await pipe.execute()
 

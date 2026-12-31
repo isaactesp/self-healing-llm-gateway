@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = Field(default=60, gt=0)
     redis_url: str = "redis://localhost:6379/0"
     health_window_seconds: float = Field(default=60, ge=1)
+    breaker_error_rate: float = Field(default=0.5, gt=0, le=1)
+    breaker_min_calls: int = Field(default=10, ge=1)
+    breaker_p95_seconds: float = Field(default=30, gt=0)
+    breaker_open_seconds: float = Field(default=30, gt=0)
+    breaker_probe_ratio: float = Field(default=0.1, gt=0, le=1)
+    breaker_probe_successes: int = Field(default=3, ge=1)
 
     @field_validator("providers", mode="before")
     @classmethod

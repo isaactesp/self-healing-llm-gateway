@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Response
 
+from gateway.breaker import CircuitOpenError
 from gateway.errors import GatewayError
 from gateway.metadata import REQUEST_ID_HEADER, RequestMetadata, require_metadata
 from gateway.providers import ErrorKind, Provider, ProviderError
@@ -69,6 +70,14 @@ def create_router(providers: Sequence[Provider]) -> APIRouter:
         headers = {REQUEST_ID_HEADER: metadata.request_id, PROVIDER_HEADER: provider.name}
         try:
             answer = await provider.complete(body.provider_params())
+        except CircuitOpenError as error:
+            raise GatewayError(
+                503,
+                f"Provider {error.provider} is unavailable, its circuit is open",
+                type="provider_error",
+                code="circuit_open",
+                headers=headers | {"Retry-After": str(error.retry_after_seconds)},
+            ) from error
         except ProviderError as error:
             logger.warning(
                 "provider call failed provider=%s kind=%s tenant=%s feature=%s request_id=%s: %s",

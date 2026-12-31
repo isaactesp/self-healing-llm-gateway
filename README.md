@@ -4,8 +4,8 @@ One service in front of several LLM providers. It tracks the health of each prov
 traffic when one degrades and sends traffic back once it recovers.
 
 > **Status:** early development. Chat completions work through one endpoint over several providers.
-> The health of each provider is measured but not acted on yet: failover, queueing and the dashboard are
-> missing, so a failing provider still means a failed call. The providers have been tested
+> A circuit breaker stops calls to a provider that degrades and brings it back when it recovers, but
+> its calls are not rerouted yet: failover, queueing and the dashboard are missing. The providers have been tested
 > against local fakes of their APIs, not yet with real accounts. The full brief is in [definition.txt](definition.txt).
 
 ## Quick start
@@ -90,6 +90,12 @@ for a working starting point.
 | `GATEWAY_REQUEST_TIMEOUT_SECONDS` | `60` | limit for one whole provider call |
 | `GATEWAY_REDIS_URL` | `redis://localhost:6379/0` | where provider health is kept |
 | `GATEWAY_HEALTH_WINDOW_SECONDS` | `60` | how far back provider health looks |
+| `GATEWAY_BREAKER_ERROR_RATE` | `0.5` | share of failed calls that opens a circuit |
+| `GATEWAY_BREAKER_MIN_CALLS` | `10` | calls needed in the window before judging a provider |
+| `GATEWAY_BREAKER_P95_SECONDS` | `30` | p95 latency above which a circuit opens |
+| `GATEWAY_BREAKER_OPEN_SECONDS` | `30` | how long a provider is left alone |
+| `GATEWAY_BREAKER_PROBE_RATIO` | `0.1` | share of calls that test a recovering provider |
+| `GATEWAY_BREAKER_PROBE_SUCCESSES` | `3` | good probes in a row that close the circuit |
 | `<NAME>_API_KEY` | | required in live mode for every provider in the list |
 | `<NAME>_MODEL` | see `.env.example` | model to use on that provider |
 | `<NAME>_BASE_URL` | the provider's own | useful for proxies and tests |
@@ -119,6 +125,24 @@ Restarting the gateway does not reset it, and several gateways on the same Redis
 - **Without Redis** calls are still answered. Their health is not recorded, a warning is logged, and
   each call can take up to a quarter of a second longer if Redis hangs instead of refusing.
 
+## Circuit breaker
+
+Each provider has a circuit that decides whether it may be called.
+
+- **Closed:** calls go through. The circuit opens when the error rate or the p95 latency in the health
+  window goes over its limit. Judging latency takes at least 20 calls, because with fewer the p95 is
+  just the slowest one.
+- **Open:** calls are refused at once, with a 503 and a `Retry-After` header, for 30 seconds by default.
+- **Half open:** real calls are used as probes, one at a time. Three good ones in a row close the
+  circuit, one that fails or is slower than the p95 limit reopens it.
+
+Things worth knowing when operating it:
+
+- The state of a circuit belongs to each gateway process, while the health behind it is shared through
+  Redis. A gateway restarted during an outage opens the circuit again at the first failure.
+- After closing, failures from before the recovery no longer count against the provider.
+- Without Redis there is no health to judge, so circuits do not open from the closed state.
+
 ## Metrics
 
 | Metric | Labels | Meaning |
@@ -128,6 +152,8 @@ Restarting the gateway does not reset it, and several gateways on the same Redis
 | `gateway_provider_window_calls` | `provider`, `outcome` | calls within the health window |
 | `gateway_provider_window_success_rate` | `provider` | from 0 to 1, absent without calls |
 | `gateway_provider_window_latency_seconds` | `provider`, `quantile` | p50, p95 and p99, absent without calls |
+| `gateway_circuit_state` | `provider` | 0 closed, 1 half open, 2 open |
+| `gateway_circuit_trips_total` | `provider`, `reason` | times a circuit opened: `error_rate`, `latency` or `probe_failed` |
 | `gateway_health_store_up` | | 0 when provider health could not be read from Redis |
 
 `outcome` is `success` or one of the error kinds above. The window metrics come from Redis, so every

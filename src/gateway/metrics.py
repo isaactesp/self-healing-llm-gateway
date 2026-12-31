@@ -13,12 +13,16 @@ from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, gene
 from prometheus_client.exposition import CONTENT_TYPE_LATEST
 from redis.exceptions import RedisError
 
+from gateway.breaker import CircuitBreaker, CircuitState, TripReason
 from gateway.health import OUTCOMES, HealthStore, ProviderHealth, counts_for_latency
 
 logger = logging.getLogger(__name__)
 
 # Model calls take from a fraction of a second to a minute or more.
 _LATENCY_BUCKETS = (0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120)
+
+# In order of severity, so that the worst state of several gateways is their maximum.
+_CIRCUIT_VALUES = {CircuitState.CLOSED: 0, CircuitState.HALF_OPEN: 1, CircuitState.OPEN: 2}
 
 
 class Metrics:
@@ -61,17 +65,38 @@ class Metrics:
             "Whether provider health could be read from Redis in this scrape.",
             registry=self.registry,
         )
+        self._circuit_state = Gauge(
+            "gateway_circuit_state",
+            "State of the provider's circuit: 0 closed, 1 half open, 2 open.",
+            ["provider"],
+            registry=self.registry,
+        )
+        self._circuit_trips = Counter(
+            "gateway_circuit_trips",
+            "Times the provider's circuit opened, by reason.",
+            ["provider", "reason"],
+            registry=self.registry,
+        )
         # Series exist from the start. Otherwise the first error of a kind would appear as a
         # series that starts at 1, and Prometheus would not see an increase.
         for name in provider_names:
             self._duration.labels(name)
             for outcome in OUTCOMES:
                 self._calls.labels(name, outcome)
+            for reason in TripReason:
+                self._circuit_trips.labels(name, reason)
 
     def observe_call(self, provider: str, outcome: str, latency_seconds: float) -> None:
         self._calls.labels(provider, outcome).inc()
         if counts_for_latency(outcome):
             self._duration.labels(provider).observe(latency_seconds)
+
+    def watch_circuit(self, provider: str, breaker: CircuitBreaker) -> None:
+        # Asked on every scrape, because a circuit becomes half open by time passing.
+        self._circuit_state.labels(provider).set_function(lambda: _CIRCUIT_VALUES[breaker.state])
+
+    def observe_trip(self, provider: str, reason: str) -> None:
+        self._circuit_trips.labels(provider, reason).inc()
 
     def render(self, window: Mapping[str, ProviderHealth] | None) -> bytes:
         """Text for one scrape. `window` is None when Redis could not be read."""
