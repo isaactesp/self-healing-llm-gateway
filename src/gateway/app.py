@@ -14,6 +14,7 @@ from gateway.health import HealthStore, connect
 from gateway.metrics import Metrics, create_metrics_router
 from gateway.monitoring import MonitoredProvider
 from gateway.providers import Provider, build_providers
+from gateway.routing import build_routes
 
 
 def create_app(
@@ -51,7 +52,7 @@ def create_app(
 
     app = FastAPI(title="Self-healing LLM gateway", lifespan=lifespan)
     install_error_handlers(app)
-    app.include_router(create_router(guarded))
+    app.include_router(create_router(build_routes(guarded, settings.classes, metrics)))
     app.include_router(create_metrics_router(metrics, health, names))
 
     @app.get("/healthz")

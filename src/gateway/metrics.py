@@ -14,7 +14,14 @@ from prometheus_client.exposition import CONTENT_TYPE_LATEST
 from redis.exceptions import RedisError
 
 from gateway.breaker import CircuitBreaker, CircuitState, TripReason
-from gateway.health import OUTCOMES, HealthStore, ProviderHealth, counts_for_latency
+from gateway.health import (
+    OUTCOMES,
+    SUCCESS,
+    HealthStore,
+    ProviderHealth,
+    counts_for_latency,
+    is_caller_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +30,13 @@ _LATENCY_BUCKETS = (0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120)
 
 # In order of severity, so that the worst state of several gateways is their maximum.
 _CIRCUIT_VALUES = {CircuitState.CLOSED: 0, CircuitState.HALF_OPEN: 1, CircuitState.OPEN: 2}
+
+# Why a request moved on to another provider.
+CIRCUIT_OPEN = "circuit_open"
+_FAILOVER_REASONS = (
+    CIRCUIT_OPEN,
+    *(outcome for outcome in OUTCOMES if outcome != SUCCESS and not is_caller_error(outcome)),
+)
 
 
 class Metrics:
@@ -77,6 +91,12 @@ class Metrics:
             ["provider", "reason"],
             registry=self.registry,
         )
+        self._failovers = Counter(
+            "gateway_failovers",
+            "Requests answered by a provider after a preferred one could not, by reason.",
+            ["from_provider", "to_provider", "reason"],
+            registry=self.registry,
+        )
         # Series exist from the start. Otherwise the first error of a kind would appear as a
         # series that starts at 1, and Prometheus would not see an increase.
         for name in provider_names:
@@ -85,6 +105,10 @@ class Metrics:
                 self._calls.labels(name, outcome)
             for reason in TripReason:
                 self._circuit_trips.labels(name, reason)
+            for other in provider_names:
+                if other != name:
+                    for reason in _FAILOVER_REASONS:
+                        self._failovers.labels(name, other, reason)
 
     def observe_call(self, provider: str, outcome: str, latency_seconds: float) -> None:
         self._calls.labels(provider, outcome).inc()
@@ -97,6 +121,9 @@ class Metrics:
 
     def observe_trip(self, provider: str, reason: str) -> None:
         self._circuit_trips.labels(provider, reason).inc()
+
+    def observe_failover(self, from_provider: str, to_provider: str, reason: str) -> None:
+        self._failovers.labels(from_provider, to_provider, reason).inc()
 
     def render(self, window: Mapping[str, ProviderHealth] | None) -> bytes:
         """Text for one scrape. `window` is None when Redis could not be read."""

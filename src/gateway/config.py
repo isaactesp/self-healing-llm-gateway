@@ -1,8 +1,9 @@
 """Settings read from environment variables, or from a .env file during development."""
 
+import re
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 DEFAULT_MODELS = {
@@ -10,6 +11,19 @@ DEFAULT_MODELS = {
     "anthropic": "claude-haiku-5-5",
     "gemini": "gemini-3.8-flash",
 }
+
+
+# No slash, so that a class can never be taken for the id of a model.
+_CLASS_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+class RequestClass(BaseModel):
+    """How requests of one kind are served."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    providers: tuple[str, ...] = Field(min_length=1)
+    """Names of configured providers, the preferred one first."""
 
 
 class ProviderSettings(BaseSettings):
@@ -31,6 +45,7 @@ class Settings(BaseSettings):
     # answering real users with simulated text.
     mode: Literal["live", "simulated"] = "live"
     providers: Annotated[tuple[str, ...], NoDecode] = tuple(DEFAULT_MODELS)
+    classes: dict[str, RequestClass] = {}
     request_timeout_seconds: float = Field(default=60, gt=0)
     redis_url: str = "redis://localhost:6379/0"
     health_window_seconds: float = Field(default=60, ge=1)
@@ -54,6 +69,20 @@ class Settings(BaseSettings):
             raise ValueError("at least one provider is required")
         if len(set(self.providers)) != len(self.providers):
             raise ValueError("provider names must be unique")
+        return self
+
+    @model_validator(mode="after")
+    def check_classes(self) -> "Settings":
+        for name, request_class in self.classes.items():
+            if not _CLASS_NAME.fullmatch(name):
+                raise ValueError(
+                    f"class name '{name}' must be at most 64 letters, digits, '.', '_' and '-'"
+                )
+            listed = request_class.providers
+            if unknown := set(listed) - set(self.providers):
+                raise ValueError(f"class {name} lists unknown providers: {sorted(unknown)}")
+            if len(set(listed)) != len(listed):
+                raise ValueError(f"class {name} lists a provider twice")
         return self
 
 

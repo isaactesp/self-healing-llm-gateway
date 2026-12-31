@@ -93,10 +93,12 @@ def test_a_body_that_is_not_json_is_a_400(client, metadata_headers):
         (ErrorKind.UNKNOWN, 502),
     ],
 )
-def test_provider_failures_reach_the_caller(client, providers, metadata_headers, kind, status):
+def test_failures_of_a_chosen_model_reach_the_caller(
+    client, providers, metadata_headers, kind, status
+):
     providers[0].failure = kind
 
-    response = client.post(URL, json=body(), headers=metadata_headers)
+    response = client.post(URL, json=body(model="openai/test-model"), headers=metadata_headers)
 
     assert response.status_code == status
     assert response.json()["error"]["code"] == kind
@@ -105,7 +107,8 @@ def test_provider_failures_reach_the_caller(client, providers, metadata_headers,
 
 
 def test_upstream_details_are_logged_but_not_returned(client, providers, metadata_headers, caplog):
-    providers[0].failure = ErrorKind.AUTH
+    for provider in providers:
+        provider.failure = ErrorKind.AUTH
 
     response = client.post(URL, json=body(), headers=metadata_headers)
 

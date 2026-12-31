@@ -53,6 +53,29 @@ def test_live_providers_are_built_when_keys_are_present(monkeypatch):
     assert not any(isinstance(provider, SimulatedProvider) for provider in providers)
 
 
+def test_classes_are_read_as_json(monkeypatch):
+    monkeypatch.setenv("GATEWAY_CLASSES", '{"cheap": {"providers": ["gemini", "openai"]}}')
+
+    assert Settings().classes["cheap"].providers == ("gemini", "openai")
+
+
+@pytest.mark.parametrize(
+    ("classes", "message"),
+    [
+        ('{"cheap": {"providers": []}}', "at least 1 item"),
+        ('{"cheap": {"providers": ["mistral"]}}', "unknown providers: \\['mistral'\\]"),
+        ('{"cheap": {"providers": ["openai", "openai"]}}', "lists a provider twice"),
+        ('{"openai/cheap": {"providers": ["openai"]}}', "class name"),
+        ('{"cheap": {"provider": ["openai"]}}', "Field required"),
+    ],
+)
+def test_mistakes_in_classes_stop_the_gateway_from_starting(monkeypatch, classes, message):
+    monkeypatch.setenv("GATEWAY_CLASSES", classes)
+
+    with pytest.raises(ValidationError, match=message):
+        Settings()
+
+
 @pytest.mark.parametrize("names", [",", "openai,openai"])
 def test_provider_list_must_be_non_empty_and_unique(monkeypatch, names):
     monkeypatch.setenv("GATEWAY_PROVIDERS", names)

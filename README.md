@@ -4,8 +4,8 @@ One service in front of several LLM providers. It tracks the health of each prov
 traffic when one degrades and sends traffic back once it recovers.
 
 > **Status:** early development. Chat completions work through one endpoint over several providers.
-> A circuit breaker stops calls to a provider that degrades and brings it back when it recovers, but
-> its calls are not rerouted yet: failover, queueing and the dashboard are missing. The providers have been tested
+> When a provider degrades its calls are rerouted to the next one, and it gets them back once it recovers.
+> Queueing and the dashboard are missing. The providers have been tested
 > against local fakes of their APIs, not yet with real accounts. The full brief is in [definition.txt](definition.txt).
 
 ## Quick start
@@ -52,9 +52,10 @@ client.chat.completions.create(
 | `GET /healthz` | whether the gateway process is up |
 | `GET /metrics` | metrics for Prometheus |
 
-`model` is either `auto`, which currently means the first configured provider, or an id from
-`/v1/models` such as `anthropic/claude-haiku-5-5`. The `X-Gateway-Provider` response header says who
-served the call. Errors use the OpenAI error body, with the kind of provider failure in `code`.
+`model` is `auto`, a [request class](#request-classes-and-failover), or the id of one model such as
+`anthropic/claude-haiku-5-5`. `/v1/models` lists all of them. The `X-Gateway-Provider` response header
+says who served the call. Errors use the OpenAI error body, with the kind of provider failure in `code`,
+or `all_providers_failed` when several were tried.
 
 Current limits:
 
@@ -87,6 +88,7 @@ for a working starting point.
 | --- | --- | --- |
 | `GATEWAY_MODE` | `live` | `live` calls real providers, `simulated` answers with canned text |
 | `GATEWAY_PROVIDERS` | `openai,anthropic,gemini` | providers to load, in order |
+| `GATEWAY_CLASSES` | none | request classes and their providers, as JSON |
 | `GATEWAY_REQUEST_TIMEOUT_SECONDS` | `60` | limit for one whole provider call |
 | `GATEWAY_REDIS_URL` | `redis://localhost:6379/0` | where provider health is kept |
 | `GATEWAY_HEALTH_WINDOW_SECONDS` | `60` | how far back provider health looks |
@@ -111,6 +113,26 @@ comes from the original HTTP error, because LiteLLM's exception classes differ b
 the same failure. LiteLLM's own retries are turned off, since they would make a failing provider look
 slow but healthy.
 
+## Request classes and failover
+
+A class is a kind of request with its own list of providers in order of preference, because a cheap
+classification and a long text should not fail over the same way. Callers use its name as `model`:
+
+```sh
+GATEWAY_CLASSES={"classification": {"providers": ["gemini", "openai", "anthropic"]}, "generation": {"providers": ["anthropic", "openai"]}}
+```
+
+`auto` is the class that always exists. It goes through every provider in the order of
+`GATEWAY_PROVIDERS`, unless it is defined in `GATEWAY_CLASSES` as well.
+
+- A request moves on to the next provider when one fails or when its circuit is open. The caller only
+  notices the time that the failed attempt took.
+- **Invalid requests and content filter rejections do not move on.** The provider worked, and looking
+  for one with a laxer filter is not a decision for the gateway.
+- **The id of a model never fails over.** Whoever names a model does not want the answer of another.
+- When every provider in the list fails, the caller gets a 503 that says what happened to each one.
+- A call that timed out may still be finished and billed by the provider that was given up on.
+
 ## Provider health
 
 Every provider call is recorded in Redis, in a window that covers the last minute by default.
@@ -132,9 +154,12 @@ Each provider has a circuit that decides whether it may be called.
 - **Closed:** calls go through. The circuit opens when the error rate or the p95 latency in the health
   window goes over its limit. Judging latency takes at least 20 calls, because with fewer the p95 is
   just the slowest one.
-- **Open:** calls are refused at once, with a 503 and a `Retry-After` header, for 30 seconds by default.
-- **Half open:** real calls are used as probes, one at a time. Three good ones in a row close the
-  circuit, one that fails or is slower than the p95 limit reopens it.
+- **Open:** calls go to the next provider for 30 seconds by default. Where there is none, they are
+  refused at once with a 503 and a `Retry-After` header.
+- **Half open:** one in ten calls is used as a probe, one at a time, and the rest keep going to the next
+  provider. If a probe fails its caller is still served by another provider. Calls that no other
+  provider can answer do not wait their turn. Three good probes in a row close the circuit, one that
+  fails or is slower than the p95 limit reopens it.
 
 Things worth knowing when operating it:
 
@@ -154,6 +179,7 @@ Things worth knowing when operating it:
 | `gateway_provider_window_latency_seconds` | `provider`, `quantile` | p50, p95 and p99, absent without calls |
 | `gateway_circuit_state` | `provider` | 0 closed, 1 half open, 2 open |
 | `gateway_circuit_trips_total` | `provider`, `reason` | times a circuit opened: `error_rate`, `latency` or `probe_failed` |
+| `gateway_failovers_total` | `from_provider`, `to_provider`, `reason` | requests answered by another provider: `reason` is `circuit_open` or an error kind |
 | `gateway_health_store_up` | | 0 when provider health could not be read from Redis |
 
 `outcome` is `success` or one of the error kinds above. The window metrics come from Redis, so every
