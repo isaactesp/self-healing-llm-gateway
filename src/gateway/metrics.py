@@ -2,10 +2,11 @@
 
 Counters and the latency histogram describe what this process did and restart with it, as
 Prometheus expects. The window gauges are read from Redis on every scrape: they show the same
-view of provider health that all gateways share.
+view of provider health that all gateways share. The same goes for the gauges of the job queue.
 """
 
 import logging
+import math
 from collections.abc import Mapping, Sequence
 
 from fastapi import APIRouter, Response
@@ -23,6 +24,7 @@ from gateway.health import (
     counts_for_latency,
     is_caller_error,
 )
+from gateway.jobs import JobQueue, QueueStats
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,9 @@ _LATENCY_BUCKETS = (0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120)
 
 # In order of severity, so that the worst state of several gateways is their maximum.
 _CIRCUIT_VALUES = {CircuitState.CLOSED: 0, CircuitState.HALF_OPEN: 1, CircuitState.OPEN: 2}
+
+# How an attempt at a job can end.
+JOB_RESULTS = ("succeeded", "retried", "failed")
 
 # Why a request moved on to another provider.
 CIRCUIT_OPEN = "circuit_open"
@@ -108,8 +113,31 @@ class Metrics:
             ["request_class", "result"],
             registry=self.registry,
         )
+        self._job_attempts = Counter(
+            "gateway_job_attempts",
+            "Attempts at deferrable requests, by what came of them.",
+            ["result"],
+            registry=self.registry,
+        )
+        self._job_repeats = Counter(
+            "gateway_job_repeats",
+            "Deferrable requests that were sent again and led to the job they already had.",
+            registry=self.registry,
+        )
+        self._queue_depth = Gauge(
+            "gateway_queue_depth",
+            "Unfinished jobs, waiting or running. NaN when Redis could not be read.",
+            registry=self.registry,
+        )
+        self._queue_overdue = Gauge(
+            "gateway_queue_overdue_seconds",
+            "How long the next job has been waiting for a worker. NaN without Redis.",
+            registry=self.registry,
+        )
         # Series exist from the start. Otherwise the first error of a kind would appear as a
         # series that starts at 1, and Prometheus would not see an increase.
+        for result in JOB_RESULTS:
+            self._job_attempts.labels(result)
         for name in provider_names:
             self._duration.labels(name)
             for outcome in OUTCOMES:
@@ -143,9 +171,20 @@ class Metrics:
     def observe_hedge(self, request_class: str, *, won: bool) -> None:
         self._hedges.labels(request_class, "won" if won else "lost").inc()
 
-    def render(self, window: Mapping[str, ProviderHealth] | None) -> bytes:
-        """Text for one scrape. `window` is None when Redis could not be read."""
+    def observe_job_attempt(self, result: str) -> None:
+        self._job_attempts.labels(result).inc()
+
+    def observe_job_repeat(self) -> None:
+        self._job_repeats.inc()
+
+    def render(
+        self, window: Mapping[str, ProviderHealth] | None, queue: QueueStats | None
+    ) -> bytes:
+        """Text for one scrape. Both arguments are None when Redis could not be read."""
         self._store_up.set(window is not None)
+        # Not 0, which would look like an empty queue. Graphs show a gap and no alert fires on it.
+        self._queue_depth.set(queue.depth if queue else math.nan)
+        self._queue_overdue.set(queue.overdue_seconds if queue else math.nan)
         # A missing series is honest where the last known value would look current.
         self._window_calls.clear()
         self._window_success_rate.clear()
@@ -163,7 +202,7 @@ class Metrics:
 
 
 def create_metrics_router(
-    metrics: Metrics, health: HealthStore, provider_names: Sequence[str]
+    metrics: Metrics, health: HealthStore, queue: JobQueue, provider_names: Sequence[str]
 ) -> APIRouter:
     router = APIRouter()
 
@@ -171,9 +210,10 @@ def create_metrics_router(
     async def scrape() -> Response:
         try:
             window = {name: await health.read(name) for name in provider_names}
+            stats = await queue.stats()
         except RedisError as error:
-            logger.warning("provider health not readable: %s", error)
-            window = None
-        return Response(metrics.render(window), media_type=CONTENT_TYPE_LATEST)
+            logger.warning("provider health and job queue not readable: %s", error)
+            window = stats = None
+        return Response(metrics.render(window, stats), media_type=CONTENT_TYPE_LATEST)
 
     return router

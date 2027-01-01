@@ -7,6 +7,7 @@ from redis.exceptions import ConnectionError
 from gateway.breaker import CircuitOpenError
 from gateway.jobs import JobQueue, JobStatus
 from gateway.metadata import RequestMetadata
+from gateway.metrics import Metrics
 from gateway.providers import ErrorKind, ProviderError
 from gateway.routing import Answer, RouteError
 from gateway.worker import JobRunner, RetryPolicy
@@ -33,7 +34,7 @@ class FakeRoute:
 
 def rig(route, *, lease_seconds=30, **policy):
     queue = JobQueue(FakeAsyncRedis(decode_responses=True), lease_seconds=lease_seconds)
-    return queue, JobRunner(queue, {"auto": route}, RetryPolicy(**policy))
+    return queue, JobRunner(queue, {"auto": route}, RetryPolicy(**policy), Metrics([]))
 
 
 async def submit(queue, model="auto"):

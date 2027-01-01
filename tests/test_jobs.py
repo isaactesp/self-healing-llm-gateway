@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from fakeredis import FakeAsyncRedis
 
-from gateway.jobs import JobQueue, JobStatus, KeyReusedError
+from gateway.jobs import JobQueue, JobStatus, KeyReusedError, QueueStats
 from gateway.metadata import RequestMetadata
 
 ACME = RequestMetadata("acme", "summaries", "req-1")
@@ -206,3 +206,18 @@ async def test_a_job_that_redis_evicted_does_not_block_the_queue(queue):
 
     assert (await queue.claim()).id == job.id
     assert await queue.claim() is None
+
+
+@scenario
+async def test_stats_tell_a_busy_queue_from_a_neglected_one(queue):
+    assert await queue.stats() == QueueStats(depth=0, overdue_seconds=0)
+    await queue.add("running")
+    job, _ = await queue.add("waiting")
+    await queue.retry(job, delay_seconds=10)
+    assert await queue.stats() == QueueStats(depth=2, overdue_seconds=0)
+
+    queue.now += 25
+
+    assert await queue.stats() == QueueStats(depth=2, overdue_seconds=15)
+    await queue.succeed(await queue.claim(), "openai", ANSWER)
+    assert await queue.stats() == QueueStats(depth=1, overdue_seconds=0)

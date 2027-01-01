@@ -217,3 +217,33 @@ def test_nothing_is_promised_without_redis(providers, defer, broken_redis_url):
     assert response.status_code == status == 503
     assert response.json()["error"]["code"] == "queue_unavailable"
     assert calls == 0
+
+
+def test_an_outage_and_its_recovery_show_in_the_metrics(client, defer, degrade):
+    def jobs() -> dict[str, float]:
+        samples = scrape(client)
+        results = ("succeeded", "retried", "failed")
+        return {result: samples["gateway_job_attempts_total", result] for result in results} | {
+            "depth": samples["gateway_queue_depth",],
+            "repeats": samples["gateway_job_repeats_total",],
+        }
+
+    assert set(jobs().values()) == {0}
+    degrade()
+    locations = [defer(key).headers["Location"] for key in ("key-1", "key-2", "key-3")]
+    defer("key-1")
+    during = jobs()
+    assert (during["depth"], during["succeeded"], during["repeats"]) == (3, 0, 1)
+    assert during["retried"] >= 3
+
+    degrade(None)
+    for location in locations:
+        wait_for(client, location, "succeeded")
+    # The attempt is counted a moment after its answer can be read.
+    time.sleep(0.05)
+    after = jobs()
+    assert (after["depth"], after["succeeded"], after["failed"]) == (0, 3, 0)
+
+    degrade(ErrorKind.INVALID_REQUEST)
+    defer("key-4")
+    assert jobs()["failed"] == 1

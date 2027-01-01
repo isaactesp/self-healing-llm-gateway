@@ -1,3 +1,5 @@
+import math
+
 import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 from fastapi.testclient import TestClient
@@ -79,6 +81,8 @@ def test_metrics_work_without_redis(providers, metadata_headers, broken_redis_ur
         samples = scrape(client)
 
     assert samples["gateway_health_store_up",] == 0
+    assert math.isnan(samples["gateway_queue_depth",])
+    assert math.isnan(samples["gateway_queue_overdue_seconds",])
     assert samples["gateway_provider_calls_total", "success", "openai"] == 1
     assert not [key for key in samples if key[0].startswith("gateway_provider_window")]
 

@@ -13,12 +13,16 @@ from gateway.breaker import CircuitOpenError
 from gateway.errors import GatewayError
 from gateway.failures import is_final, log_failures, to_gateway_error
 from gateway.jobs import Job, JobQueue, JobStatus
+from gateway.metrics import Metrics
 from gateway.routing import Failure, Route, RouteError
 
 logger = logging.getLogger(__name__)
 
 _POLL_SECONDS = 1
 _REDIS_DOWN_SECONDS = 5
+
+# Anything that is not finished will be tried again.
+_RESULTS = {JobStatus.SUCCEEDED: "succeeded", JobStatus.FAILED: "failed"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,10 +47,13 @@ class RetryPolicy:
 
 
 class JobRunner:
-    def __init__(self, queue: JobQueue, routes: Mapping[str, Route], policy: RetryPolicy) -> None:
+    def __init__(
+        self, queue: JobQueue, routes: Mapping[str, Route], policy: RetryPolicy, metrics: Metrics
+    ) -> None:
         self._queue = queue
         self._routes = routes
         self._policy = policy
+        self._metrics = metrics
 
     async def run_forever(self) -> None:
         """Take one job after another. Run several of these to work on several jobs at once."""
@@ -74,7 +81,9 @@ class JobRunner:
         """
         heartbeat = asyncio.create_task(self._keep_lease(job))
         try:
-            return await self._attempt(job)
+            job_after = await self._attempt(job)
+            self._metrics.observe_job_attempt(_RESULTS.get(job_after.status, "retried"))
+            return job_after
         except asyncio.CancelledError:
             # The gateway is stopping. Another one can go on without waiting for the lease.
             with suppress(RedisError):

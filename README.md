@@ -204,7 +204,9 @@ Worth knowing when operating it:
   within 30 seconds or so. One that is stopped normally gives them back right away.
 - Redis therefore holds prompts until a job is finished, and answers until they expire. Turn on its
   persistence, as the compose file does, and do not let it evict keys.
-- The queue has no size limit.
+- The queue has no size limit, so watch `gateway_queue_depth`. It grows during an outage and has to fall after it.
+- `gateway_queue_overdue_seconds` tells an outage from a lack of workers. Jobs that wait for their next
+  attempt are not overdue. If it keeps growing, raise `GATEWAY_QUEUE_WORKERS` or start more gateways.
 - Without Redis, deferrable requests are refused with a 503, since nothing could be promised.
 
 ## Provider health
@@ -256,13 +258,17 @@ Things worth knowing when operating it:
 | `gateway_circuit_trips_total` | `provider`, `reason` | times a circuit opened: `error_rate`, `latency` or `probe_failed` |
 | `gateway_failovers_total` | `from_provider`, `to_provider`, `reason` | requests answered by another provider: `reason` is `circuit_open` or an error kind |
 | `gateway_hedges_total` | `request_class`, `result` | second calls: `won` if their answer was used, `lost` if not |
-| `gateway_health_store_up` | | 0 when provider health could not be read from Redis |
+| `gateway_queue_depth` | | unfinished deferrable requests, waiting or running |
+| `gateway_queue_overdue_seconds` | | how long the next job has been waiting for a free worker |
+| `gateway_job_attempts_total` | `result` | attempts at deferrable requests: `succeeded`, `retried` or `failed` for good |
+| `gateway_job_repeats_total` | | deferrable requests sent again that did not become a second job |
+| `gateway_health_store_up` | | 0 when provider health and the queue could not be read from Redis |
 
 `outcome` is `success`, `overtaken` or one of the error kinds above. A second call that is cancelled
 because the first one answered has no outcome and only shows up as a lost hedge.
 
-The window metrics come from Redis, so every gateway reports the same values: aggregate them with `max`, not `sum`. Counters live in the process,
-so run uvicorn with a single worker. To scale, start more gateways and scrape each one.
+The window and queue metrics come from Redis, so every gateway reports the same values: aggregate them
+with `max`, not `sum`. Counters live in the process, so run uvicorn with a single worker. To scale, start more gateways and scrape each one.
 
 ## Development
 

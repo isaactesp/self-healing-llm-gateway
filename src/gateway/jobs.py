@@ -106,6 +106,14 @@ class Job:
     error: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class QueueStats:
+    depth: int
+    """Jobs that are not finished, whether they are waiting or running."""
+    overdue_seconds: float
+    """How long the job that is due for longest has been waiting for a worker. 0 without one."""
+
+
 class JobQueue:
     def __init__(
         self,
@@ -179,6 +187,14 @@ class JobQueue:
             pipe.zscore(_DUE, job_id)
             fields, due_at = await pipe.execute()
         return _decode(job_id, fields, due_at) if fields else None
+
+    async def stats(self) -> QueueStats:
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.zcard(_DUE)
+            pipe.zrange(_DUE, 0, 0, withscores=True)
+            depth, first = await pipe.execute()
+        overdue = self._clock() - first[0][1] if first else 0
+        return QueueStats(depth, max(0, overdue))
 
     async def claim(self) -> Job | None:
         """Take the job that has been due for longest, if there is any."""

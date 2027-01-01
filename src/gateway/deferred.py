@@ -12,13 +12,15 @@ from gateway.errors import GatewayError, error_response
 from gateway.failures import PROVIDER_HEADER
 from gateway.jobs import Job, JobQueue, JobStatus, KeyReusedError
 from gateway.metadata import IDEMPOTENCY_HEADER, REQUEST_ID_HEADER, RequestMetadata
+from gateway.metrics import Metrics
 from gateway.worker import JobRunner
 
 
 class DeferredRequests:
-    def __init__(self, queue: JobQueue, runner: JobRunner) -> None:
+    def __init__(self, queue: JobQueue, runner: JobRunner, metrics: Metrics) -> None:
         self._queue = queue
         self._runner = runner
+        self._metrics = metrics
 
     async def handle(
         self, metadata: RequestMetadata, idempotency_key: str, model: str, params: dict[str, Any]
@@ -42,6 +44,8 @@ class DeferredRequests:
             raise _queue_unavailable() from error
         if is_new:
             job = await self._runner.run(job)
+        else:
+            self._metrics.observe_job_repeat()
         return _respond(job, {REQUEST_ID_HEADER: metadata.request_id})
 
 

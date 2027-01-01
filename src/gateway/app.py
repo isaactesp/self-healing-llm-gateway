@@ -54,7 +54,7 @@ def create_app(providers: Sequence[Provider] | None = None, redis: Redis | None 
         base_delay_seconds=settings.queue_base_delay_seconds,
         max_delay_seconds=settings.queue_max_delay_seconds,
     )
-    runner = JobRunner(queue, routes, retry_policy)
+    runner = JobRunner(queue, routes, retry_policy, metrics)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -68,9 +68,9 @@ def create_app(providers: Sequence[Provider] | None = None, redis: Redis | None 
 
     app = FastAPI(title="Self-healing LLM gateway", lifespan=lifespan)
     install_error_handlers(app)
-    app.include_router(create_router(routes, DeferredRequests(queue, runner)))
+    app.include_router(create_router(routes, DeferredRequests(queue, runner, metrics)))
     app.include_router(create_jobs_router(queue))
-    app.include_router(create_metrics_router(metrics, health, names))
+    app.include_router(create_metrics_router(metrics, health, queue, names))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
