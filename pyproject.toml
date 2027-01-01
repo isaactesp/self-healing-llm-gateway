@@ -16,7 +16,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "fakeredis>=2.26",
+    "fakeredis[lua]>=2.26",
     "httpx2>=2",
     "pytest>=8",
     "ruff>=0.8",

@@ -1,6 +1,8 @@
 services:
   redis:
     image: redis:8-alpine
+    # Queued jobs exist only here. By default a crash could lose the last minutes of them.
+    command: redis-server --appendonly yes
     ports:
       # Only reachable from this machine, because it has no password.
       - "127.0.0.1:6379:6379"
