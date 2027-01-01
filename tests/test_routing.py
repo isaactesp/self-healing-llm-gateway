@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from test_metrics import scrape
 
 from gateway.app import create_app
-from gateway.health import HealthStore, connect
+from gateway.health import connect
 from gateway.providers import ErrorKind
 
 URL = "/v1/chat/completions"
@@ -133,12 +133,12 @@ def test_a_total_outage_fails_fast_and_is_not_a_failover(client, ask, degrade):
 
 
 def test_callers_see_no_error_while_a_provider_breaks_and_recovers(
-    providers, health, ask, degrade, monkeypatch
+    providers, redis, ask, degrade, monkeypatch
 ):
     monkeypatch.setenv("GATEWAY_BREAKER_OPEN_SECONDS", "0.3")
     monkeypatch.setenv("GATEWAY_BREAKER_PROBE_RATIO", "0.5")
 
-    with TestClient(create_app(providers, health)) as client:
+    with TestClient(create_app(providers, redis)) as client:
 
         def served_by(calls: int) -> list[str]:
             responses = [ask(client=client) for _ in range(calls)]
@@ -161,11 +161,11 @@ def test_callers_see_no_error_while_a_provider_breaks_and_recovers(
 
 
 def test_a_recovering_provider_takes_every_call_when_nobody_else_can(
-    providers, health, ask, degrade, monkeypatch
+    providers, redis, ask, degrade, monkeypatch
 ):
     monkeypatch.setenv("GATEWAY_BREAKER_OPEN_SECONDS", "0.3")
 
-    with TestClient(create_app(providers, health)) as client:
+    with TestClient(create_app(providers, redis)) as client:
         degrade("openai", "anthropic", "gemini")
         for _ in range(2):
             ask(client=client)
@@ -183,7 +183,7 @@ def test_a_recovering_provider_takes_every_call_when_nobody_else_can(
 def test_failover_works_without_redis(providers, ask, degrade, broken_redis_url):
     degrade("openai")
 
-    with TestClient(create_app(providers, HealthStore(connect(broken_redis_url)))) as client:
+    with TestClient(create_app(providers, connect(broken_redis_url))) as client:
         response = ask(client=client)
 
     assert response.status_code == 200

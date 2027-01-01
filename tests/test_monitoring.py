@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gateway.app import create_app
-from gateway.health import SUCCESS, HealthStore, connect
+from gateway.health import SUCCESS, connect
 from gateway.metrics import Metrics
 from gateway.monitoring import MonitoredProvider
 from gateway.providers import ErrorKind, ProviderError, SimulatedProvider
@@ -48,7 +48,7 @@ def test_requests_that_never_reach_a_provider_are_not_recorded(client, health, m
 def test_calls_are_answered_quickly_without_redis(
     providers, metadata_headers, broken_redis_url, caplog
 ):
-    app = create_app(providers, HealthStore(connect(broken_redis_url)))
+    app = create_app(providers, connect(broken_redis_url))
 
     with TestClient(app) as client:
         started = time.monotonic()

@@ -1,5 +1,7 @@
 """Errors in the shape OpenAI clients already know how to parse."""
 
+from typing import Any
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -27,19 +29,26 @@ class GatewayError(Exception):
         self.param = param
         self.headers = headers
 
+    @property
+    def body(self) -> dict[str, str | None]:
+        """What goes under "error" in the response."""
+        return {
+            "message": self.message,
+            "type": self.type,
+            "param": self.param,
+            "code": self.code,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        """The arguments to build the same error again, except its headers."""
+        return self.body | {"status_code": self.status_code}
+
 
 def error_response(error: GatewayError) -> JSONResponse:
     return JSONResponse(
         status_code=error.status_code,
         headers=error.headers,
-        content={
-            "error": {
-                "message": error.message,
-                "type": error.type,
-                "param": error.param,
-                "code": error.code,
-            }
-        },
+        content={"error": error.body},
     )
 
 

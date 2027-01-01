@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     breaker_open_seconds: float = Field(default=30, gt=0)
     breaker_probe_ratio: float = Field(default=0.1, gt=0, le=1)
     breaker_probe_successes: int = Field(default=3, ge=1)
+    queue_workers: int = Field(default=4, ge=0)
+    queue_max_attempts: int = Field(default=20, ge=1, le=1000)
+    queue_base_delay_seconds: float = Field(default=5, gt=0)
+    queue_max_delay_seconds: float = Field(default=600, gt=0)
+    queue_result_ttl_seconds: float = Field(default=86400, ge=1)
 
     @field_validator("providers", mode="before")
     @classmethod

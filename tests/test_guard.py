@@ -163,13 +163,13 @@ def test_callers_are_told_when_to_come_back(client, providers, metadata_headers)
 
 
 def test_the_circuit_shows_in_the_metrics_and_heals(
-    providers, health, metadata_headers, monkeypatch
+    providers, redis, metadata_headers, monkeypatch
 ):
     monkeypatch.setenv("GATEWAY_BREAKER_MIN_CALLS", "2")
     monkeypatch.setenv("GATEWAY_BREAKER_OPEN_SECONDS", "0.2")
     monkeypatch.setenv("GATEWAY_BREAKER_PROBE_SUCCESSES", "1")
 
-    with TestClient(create_app(providers, health)) as client:
+    with TestClient(create_app(providers, redis)) as client:
         assert scrape(client)["gateway_circuit_state", "openai"] == 0
 
         providers[0].failure = ErrorKind.SERVER_ERROR
@@ -193,7 +193,7 @@ def test_without_redis_failures_are_reported_as_they_are(
 ):
     providers[0].failure = ErrorKind.SERVER_ERROR
 
-    with TestClient(create_app(providers, HealthStore(connect(broken_redis_url)))) as client:
+    with TestClient(create_app(providers, connect(broken_redis_url))) as client:
         response = client.post(URL, json=BODY, headers=metadata_headers)
 
     assert response.status_code == 502

@@ -151,9 +151,6 @@ class HealthStore:
             p99=_percentile(buckets, 99),
         )
 
-    async def close(self) -> None:
-        await self._redis.aclose()
-
     def _current_slice(self) -> int:
         return int(self._clock() // self._slice_seconds)
 

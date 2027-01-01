@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from prometheus_client.parser import text_string_to_metric_families
 
 from gateway.app import create_app
-from gateway.health import OUTCOMES, HealthStore, connect
+from gateway.health import OUTCOMES, connect
 from gateway.providers import ErrorKind
 
 URL = "/v1/chat/completions"
@@ -59,8 +59,8 @@ def test_the_window_outlives_the_process_and_the_counters_do_not(providers, meta
     redis = FakeServer()
 
     def start_gateway() -> TestClient:
-        store = HealthStore(FakeAsyncRedis(server=redis, decode_responses=True))
-        return TestClient(create_app(providers, store))
+        client = FakeAsyncRedis(server=redis, decode_responses=True)
+        return TestClient(create_app(providers, client))
 
     with start_gateway() as client:
         client.post(URL, json=BODY, headers=metadata_headers)
@@ -72,7 +72,7 @@ def test_the_window_outlives_the_process_and_the_counters_do_not(providers, meta
 
 
 def test_metrics_work_without_redis(providers, metadata_headers, broken_redis_url):
-    app = create_app(providers, HealthStore(connect(broken_redis_url)))
+    app = create_app(providers, connect(broken_redis_url))
 
     with TestClient(app) as client:
         client.post(URL, json=BODY, headers=metadata_headers)

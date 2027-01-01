@@ -5,7 +5,8 @@ traffic when one degrades and sends traffic back once it recovers.
 
 > **Status:** early development. Chat completions work through one endpoint over several providers.
 > When a provider degrades its calls are rerouted to the next one, and it gets them back once it recovers.
-> Queueing and the dashboard are missing. The providers have been tested
+> Requests that can wait are queued during an outage instead of failing.
+> The dashboard is missing. The providers have been tested
 > against local fakes of their APIs, not yet with real accounts. The full brief is in [definition.txt](definition.txt).
 
 ## Quick start
@@ -49,6 +50,7 @@ client.chat.completions.create(
 | --- | --- |
 | `POST /v1/chat/completions` | OpenAI compatible chat completion |
 | `GET /v1/models` | models that can be requested |
+| `GET /v1/jobs/{id}` | state and answer of a [deferrable request](#deferrable-requests) |
 | `GET /healthz` | whether the gateway process is up |
 | `GET /metrics` | metrics for Prometheus |
 
@@ -63,8 +65,8 @@ Current limits:
 - Text and function tools only. Unknown request fields are rejected, because the body becomes arguments
   of a LiteLLM call and some of those, like `api_base`, must not be in the caller's hands.
 - Optional parameters that a provider does not support are dropped for that provider.
-- The gateway does not authenticate callers. It trusts the metadata headers and `/metrics` is open, so it
-  belongs on a private network.
+- The gateway does not authenticate callers. It trusts the metadata headers, `/metrics` is open and a job
+  can be read by anyone who has its id, so it belongs on a private network.
 
 ## Request metadata
 
@@ -90,7 +92,7 @@ for a working starting point.
 | `GATEWAY_PROVIDERS` | `openai,anthropic,gemini` | providers to load, in order |
 | `GATEWAY_CLASSES` | none | request classes and their providers, as JSON |
 | `GATEWAY_REQUEST_TIMEOUT_SECONDS` | `60` | limit for one whole provider call |
-| `GATEWAY_REDIS_URL` | `redis://localhost:6379/0` | where provider health is kept |
+| `GATEWAY_REDIS_URL` | `redis://localhost:6379/0` | where provider health and the job queue are kept |
 | `GATEWAY_HEALTH_WINDOW_SECONDS` | `60` | how far back provider health looks |
 | `GATEWAY_BREAKER_ERROR_RATE` | `0.5` | share of failed calls that opens a circuit |
 | `GATEWAY_BREAKER_MIN_CALLS` | `10` | calls needed in the window before judging a provider |
@@ -98,6 +100,11 @@ for a working starting point.
 | `GATEWAY_BREAKER_OPEN_SECONDS` | `30` | how long a provider is left alone |
 | `GATEWAY_BREAKER_PROBE_RATIO` | `0.1` | share of calls that test a recovering provider |
 | `GATEWAY_BREAKER_PROBE_SUCCESSES` | `3` | good probes in a row that close the circuit |
+| `GATEWAY_QUEUE_WORKERS` | `4` | queued jobs that one gateway runs at once, 0 to leave them to others |
+| `GATEWAY_QUEUE_MAX_ATTEMPTS` | `20` | attempts before a job fails for good |
+| `GATEWAY_QUEUE_BASE_DELAY_SECONDS` | `5` | longest wait after the first attempt, doubled after each one |
+| `GATEWAY_QUEUE_MAX_DELAY_SECONDS` | `600` | limit of that doubling |
+| `GATEWAY_QUEUE_RESULT_TTL_SECONDS` | `86400` | how long finished jobs and their keys are remembered |
 | `<NAME>_API_KEY` | | required in live mode for every provider in the list |
 | `<NAME>_MODEL` | see `.env.example` | model to use on that provider |
 | `<NAME>_BASE_URL` | the provider's own | useful for proxies and tests |
@@ -154,6 +161,51 @@ A provider that is overtaken did not fail, so its success rate stays the same, b
 overtaken and failed calls together reach the error rate limit, its circuit opens for every class.
 Otherwise a provider that hangs would be hedged on every call for as long as the problem lasts. This
 is also why a delay below the usual latency of a provider takes it out of service.
+
+## Deferrable requests
+
+By default a request is interactive: somebody is waiting, so it fails fast when no provider can answer.
+Work that can wait, like a nightly summary, says so with two more headers and survives an outage:
+
+| Header | Meaning |
+| --- | --- |
+| `X-Request-Mode` | `interactive`, the default, or `deferrable` |
+| `Idempotency-Key` | required for deferrable requests: the caller's name for this piece of work, up to 255 characters |
+
+```sh
+curl -i http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "X-Tenant: acme" -H "X-Feature: summaries" -H "X-Request-ID: req-2" \
+  -H "X-Request-Mode: deferrable" -H "Idempotency-Key: summary-2027-01-01" \
+  -d '{"model": "auto", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+- **If a provider can answer,** the response is the usual 200.
+- **If none can,** it is a 202 with a job. Its state and later its answer, in `response`, are at the address
+  in `Location`. Sending the same request again works too: it returns the answer once there is one. Clients
+  have to check for the 202, because its body is not a chat completion.
+- **Invalid requests and content filter rejections** fail at once, as they would for an interactive request.
+
+Retries wait twice as long each time, up to ten minutes. Half of each wait is random, so that the jobs of an
+outage do not all come back at the same moment. With the default settings a job is given up after one to
+two and a half hours, and then the job has the error of its last attempt.
+
+**What the idempotency key guarantees.** A key belongs to one request of one tenant. However often that
+request is sent, there is one job and everybody gets the same answer, including a failure. Work that failed for good
+needs a new key to be tried again. Using a key for a different request is a 422.
+
+**What it does not guarantee.** A provider can be called more than once for a job, and bill each call: after
+a timeout, or when a gateway dies or loses Redis before it has stored the answer. Only one
+of those answers is ever kept.
+
+Worth knowing when operating it:
+
+- Jobs are stored in Redis before the first attempt. If a gateway dies, another one takes over its jobs
+  within 30 seconds or so. One that is stopped normally gives them back right away.
+- Redis therefore holds prompts until a job is finished, and answers until they expire. Turn on its
+  persistence, as the compose file does, and do not let it evict keys.
+- The queue has no size limit.
+- Without Redis, deferrable requests are refused with a 503, since nothing could be promised.
 
 ## Provider health
 
@@ -229,7 +281,7 @@ Python, FastAPI, LiteLLM, Redis, Prometheus, Grafana
 - [x] **Single entry point:** OpenAI compatible API over at least three providers, with tenant, feature and request id required on every call
 - [x] **Provider health:** success rate, latency percentiles and error types in a sliding window, exposed to Prometheus
 - [x] **Automatic failover:** a circuit breaker per provider, half open probes, preference lists per request class and hedged requests
-- [ ] **Deferrable work:** Redis queue with backoff, jitter and idempotency keys
+- [x] **Deferrable work:** Redis queue with backoff, jitter and idempotency keys
 - [ ] **Dashboard and chaos test:** Grafana board, plus fault injection to prove that failover works
 
 ## Done when

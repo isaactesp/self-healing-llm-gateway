@@ -117,7 +117,7 @@ def test_upstream_details_are_logged_but_not_returned(client, providers, metadat
     assert "tenant=acme feature=search request_id=req-1" in caplog.text
 
 
-def test_live_mode_forwards_the_request_through_litellm(monkeypatch, metadata_headers, health):
+def test_live_mode_forwards_the_request_through_litellm(monkeypatch, metadata_headers, redis):
     upstream = FakeUpstream()
     upstream.body = {
         "id": "1",
@@ -140,7 +140,7 @@ def test_live_mode_forwards_the_request_through_litellm(monkeypatch, metadata_he
 
     tool = {"type": "function", "function": {"name": "f", "parameters": {"default": None}}}
     try:
-        response = TestClient(create_app(health=health)).post(
+        response = TestClient(create_app(redis=redis)).post(
             URL, json=body(temperature=0.5, tools=[tool]), headers=metadata_headers
         )
     finally:

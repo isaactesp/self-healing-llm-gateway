@@ -33,14 +33,20 @@ def providers() -> list[SimulatedProvider]:
 
 
 @pytest.fixture
-def health() -> HealthStore:
-    return HealthStore(FakeAsyncRedis(decode_responses=True))
+def redis() -> FakeAsyncRedis:
+    return FakeAsyncRedis(decode_responses=True)
 
 
 @pytest.fixture
-def client(providers, health) -> Iterator[TestClient]:
+def health(redis) -> HealthStore:
+    """Sees what a gateway on the same Redis records."""
+    return HealthStore(redis)
+
+
+@pytest.fixture
+def client(providers, redis) -> Iterator[TestClient]:
     # Entered as a context manager so that all requests share one event loop, as in production.
-    with TestClient(create_app(providers, health), raise_server_exceptions=False) as client:
+    with TestClient(create_app(providers, redis), raise_server_exceptions=False) as client:
         yield client
 
 

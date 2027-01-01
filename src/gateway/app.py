@@ -1,33 +1,35 @@
 """Application factory."""
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redis.asyncio import Redis
 
 from gateway.breaker import BreakerPolicy, CircuitBreaker
 from gateway.chat import create_router
 from gateway.config import Settings
+from gateway.deferred import DeferredRequests, create_jobs_router
 from gateway.errors import install_error_handlers
 from gateway.guard import GuardedProvider
 from gateway.health import HealthStore, connect
+from gateway.jobs import JobQueue
 from gateway.metrics import Metrics, create_metrics_router
 from gateway.monitoring import MonitoredProvider
 from gateway.providers import Provider, build_providers
 from gateway.routing import build_routes
+from gateway.worker import JobRunner, RetryPolicy
 
 
-def create_app(
-    providers: Sequence[Provider] | None = None, health: HealthStore | None = None
-) -> FastAPI:
+def create_app(providers: Sequence[Provider] | None = None, redis: Redis | None = None) -> FastAPI:
     """Build the service. Whatever is not passed in comes from the environment."""
     settings = Settings()
     if providers is None:
         providers = build_providers(settings)
-    if health is None:
-        health = HealthStore(
-            connect(settings.redis_url), window_seconds=settings.health_window_seconds
-        )
+    if redis is None:
+        redis = connect(settings.redis_url)
+    health = HealthStore(redis, window_seconds=settings.health_window_seconds)
     names = [provider.name for provider in providers]
     metrics = Metrics(names)
     policy = BreakerPolicy(
@@ -45,14 +47,29 @@ def create_app(
         for provider in providers
     ]
 
+    routes = build_routes(guarded, settings.classes, metrics)
+    queue = JobQueue(redis, result_ttl_seconds=settings.queue_result_ttl_seconds)
+    retry_policy = RetryPolicy(
+        max_attempts=settings.queue_max_attempts,
+        base_delay_seconds=settings.queue_base_delay_seconds,
+        max_delay_seconds=settings.queue_max_delay_seconds,
+    )
+    runner = JobRunner(queue, routes, retry_policy)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        workers = [asyncio.create_task(runner.run_forever()) for _ in range(settings.queue_workers)]
         yield
-        await health.close()
+        for worker in workers:
+            worker.cancel()
+        # Until they have given their jobs back, which needs Redis.
+        await asyncio.gather(*workers, return_exceptions=True)
+        await redis.aclose()
 
     app = FastAPI(title="Self-healing LLM gateway", lifespan=lifespan)
     install_error_handlers(app)
-    app.include_router(create_router(build_routes(guarded, settings.classes, metrics)))
+    app.include_router(create_router(routes, DeferredRequests(queue, runner)))
+    app.include_router(create_jobs_router(queue))
     app.include_router(create_metrics_router(metrics, health, names))
 
     @app.get("/healthz")
