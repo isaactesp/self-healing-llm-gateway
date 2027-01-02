@@ -6,13 +6,14 @@ traffic when one degrades and sends traffic back once it recovers.
 > **Status:** early development. Chat completions work through one endpoint over several providers.
 > When a provider degrades its calls are rerouted to the next one, and it gets them back once it recovers.
 > Requests that can wait are queued during an outage instead of failing.
-> The dashboard is missing. The providers have been tested
+> Faults can be injected on demand to see it happen. There is a Grafana dashboard whose queries are tested
+> for syntax and metric names, but it still has to be checked with live data, and an automated chaos test is missing. The providers have been tested
 > against local fakes of their APIs, not yet with real accounts. The full brief is in [definition.txt](definition.txt).
 
 ## Quick start
 
-Requires Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and a Redis server, which the
-included compose file can start. The example configuration uses simulated providers, so no API keys
+Requires Python 3.12 or newer, [uv](https://docs.astral.sh/uv/) and a Redis server. The included compose
+file starts one, together with Prometheus and Grafana for the [dashboard](#dashboard). The example configuration uses simulated providers, so no API keys
 are needed.
 
 ```sh
@@ -316,6 +317,36 @@ because the first one answered has no outcome and only shows up as a lost hedge.
 
 The window and queue metrics come from Redis, so every gateway reports the same values: aggregate them
 with `max`, not `sum`. Counters live in the process, so run uvicorn with a single worker. To scale, start more gateways and scrape each one.
+
+## Dashboard
+
+`docker compose up -d` also starts Prometheus on port 9090 and Grafana on port 3000, both only reachable from
+this machine. Open <http://localhost:3000/d/llm-gateway>, no login needed. It shows the state of every circuit and
+the injected faults on a timeline, calls, error rate and p95 latency by provider, rerouted requests, queue
+depth, and cost per hour by tenant and by feature.
+
+Prometheus runs in a container and the gateway does not. With Docker on Linux the gateway has to listen on
+more than the loopback address to be reached, which also opens it to your network:
+
+```sh
+uv run uvicorn --factory gateway.app:create_app --host 0.0.0.0
+```
+
+To watch a failover, send requests in a loop and [break a provider](#fault-injection) meanwhile:
+
+```sh
+while true; do
+  curl -s -o /dev/null http://localhost:8000/v1/chat/completions \
+    -H "Content-Type: application/json" \
+    -H "X-Tenant: acme" -H "X-Feature: search" -H "X-Request-ID: demo" \
+    -d '{"model": "auto", "messages": [{"role": "user", "content": "Hello"}]}'
+  sleep 0.1
+done
+```
+
+The dashboard is [a file](monitoring/grafana/dashboards/gateway.json) and Grafana does not save changes to it. To
+change it, edit a copy in Grafana, export it and replace the file. Gateways on other addresses go in
+[prometheus.yml](monitoring/prometheus.yml).
 
 ## Development
 

@@ -1,0 +1,9 @@
+global:
+  # Short enough to see a circuit open, test the provider and close again.
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      # The gateway runs on the machine that hosts the containers. Add one target for each gateway.
+      - targets: ["host.docker.internal:8000"]

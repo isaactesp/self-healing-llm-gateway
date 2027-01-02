@@ -18,7 +18,9 @@ dependencies = [
 dev = [
     "fakeredis[lua]>=2.26",
     "httpx2>=2",
+    "promql-parser>=0.12",
     "pytest>=8",
+    "pyyaml>=6",
     "ruff>=0.8",
 ]
 
