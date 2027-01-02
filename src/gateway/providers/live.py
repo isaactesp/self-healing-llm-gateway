@@ -1,20 +1,14 @@
 """Real providers, reached through LiteLLM."""
 
 import asyncio
-import os
 from collections.abc import Iterator
 from typing import Any
 
-# Without this LiteLLM downloads its price list from GitHub every time it is imported.
-os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+import httpx
+import openai
 
-import httpx  # noqa: E402
-import litellm  # noqa: E402
-import openai  # noqa: E402
-
-from gateway.providers.base import ErrorKind, ProviderError  # noqa: E402
-
-litellm.suppress_debug_info = True
+from gateway.providers.base import ErrorKind, ProviderError
+from gateway.providers.litellm_setup import litellm
 
 _CONTENT_FILTER_CODES = {"content_filter", "content_policy_violation"}
 

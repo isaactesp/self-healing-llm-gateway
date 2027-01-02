@@ -15,6 +15,7 @@ from gateway.failures import is_final, log_failures, to_gateway_error
 from gateway.jobs import Job, JobQueue, JobStatus
 from gateway.metrics import Metrics
 from gateway.routing import Failure, Route, RouteError
+from gateway.usage import UsageMeter
 
 logger = logging.getLogger(__name__)
 
@@ -48,12 +49,18 @@ class RetryPolicy:
 
 class JobRunner:
     def __init__(
-        self, queue: JobQueue, routes: Mapping[str, Route], policy: RetryPolicy, metrics: Metrics
+        self,
+        queue: JobQueue,
+        routes: Mapping[str, Route],
+        policy: RetryPolicy,
+        metrics: Metrics,
+        usage: UsageMeter,
     ) -> None:
         self._queue = queue
         self._routes = routes
         self._policy = policy
         self._metrics = metrics
+        self._usage = usage
 
     async def run_forever(self) -> None:
         """Take one job after another. Run several of these to work on several jobs at once."""
@@ -116,6 +123,7 @@ class JobRunner:
                 500, "Internal gateway error", type="server_error", code="internal_error"
             )
         else:
+            self._usage.record(job.metadata, answer)
             log_failures(answer.failures, job.metadata)
             return await self._succeed(job, answer.provider, answer.body)
 

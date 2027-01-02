@@ -2,6 +2,7 @@
 
 from gateway.config import Settings, load_provider_settings
 from gateway.providers.base import ErrorKind, Provider, ProviderError
+from gateway.providers.live import LiteLLMProvider
 from gateway.providers.simulated import SimulatedProvider
 
 __all__ = ["ErrorKind", "Provider", "ProviderError", "SimulatedProvider", "build_providers"]
@@ -20,9 +21,6 @@ def build_providers(settings: Settings) -> list[Provider]:
             f"Missing {', '.join(missing)}. Set them, remove the provider from "
             "GATEWAY_PROVIDERS, or use GATEWAY_MODE=simulated."
         )
-
-    # Imported here because LiteLLM is slow to load and simulated mode does not need it.
-    from gateway.providers.live import LiteLLMProvider
 
     return [
         LiteLLMProvider(

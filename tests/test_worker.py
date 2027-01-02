@@ -10,6 +10,7 @@ from gateway.metadata import RequestMetadata
 from gateway.metrics import Metrics
 from gateway.providers import ErrorKind, ProviderError
 from gateway.routing import Answer, RouteError
+from gateway.usage import UsageMeter
 from gateway.worker import JobRunner, RetryPolicy
 
 METADATA = RequestMetadata("acme", "summaries", "req-1")
@@ -34,7 +35,9 @@ class FakeRoute:
 
 def rig(route, *, lease_seconds=30, **policy):
     queue = JobQueue(FakeAsyncRedis(decode_responses=True), lease_seconds=lease_seconds)
-    return queue, JobRunner(queue, {"auto": route}, RetryPolicy(**policy), Metrics([]))
+    metrics = Metrics([])
+    usage = UsageMeter({"openai": "openai/test-model"}, metrics)
+    return queue, JobRunner(queue, {"auto": route}, RetryPolicy(**policy), metrics, usage)
 
 
 async def submit(queue, model="auto"):

@@ -1,6 +1,7 @@
 """A stand-in provider for development and tests. It never touches the network."""
 
 import asyncio
+import math
 import time
 import uuid
 from typing import Any
@@ -21,6 +22,9 @@ class SimulatedProvider:
         await asyncio.sleep(self.latency_seconds)
         if self.failure is not None:
             raise ProviderError(self.name, self.failure, "simulated failure")
+        text = f"Simulated answer from {self.name}."
+        prompt_tokens = sum(_count_tokens(m.get("content")) for m in params.get("messages", []))
+        completion_tokens = _count_tokens(text)
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex}",
             "object": "chat.completion",
@@ -29,12 +33,20 @@ class SimulatedProvider:
             "choices": [
                 {
                     "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": f"Simulated answer from {self.name}.",
-                    },
+                    "message": {"role": "assistant", "content": text},
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
         }
+
+
+def _count_tokens(content: str | list[dict[str, Any]] | None) -> int:
+    """About four characters each, which is close enough for usage that nobody pays."""
+    if isinstance(content, list):
+        content = "".join(part["text"] for part in content)
+    return math.ceil(len(content or "") / 4)

@@ -31,6 +31,12 @@ logger = logging.getLogger(__name__)
 # Model calls take from a fraction of a second to a minute or more.
 _LATENCY_BUCKETS = (0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120)
 
+# Callers choose their tenant and feature, and every combination stays in memory and in Prometheus
+# for good. Beyond this many they are counted together. A caller cannot send this name, because
+# an identifier never starts with an underscore.
+_MAX_ATTRIBUTIONS = 1000
+_OTHER = "_other"
+
 # In order of severity, so that the worst state of several gateways is their maximum.
 _CIRCUIT_VALUES = {CircuitState.CLOSED: 0, CircuitState.HALF_OPEN: 1, CircuitState.OPEN: 2}
 
@@ -134,12 +140,32 @@ class Metrics:
             "How long the next job has been waiting for a worker. NaN without Redis.",
             registry=self.registry,
         )
+        self._tokens = Counter(
+            "gateway_tokens",
+            "Tokens of the answers of providers, by who asked and by type.",
+            ["provider", "tenant", "feature", "type"],
+            registry=self.registry,
+        )
+        self._cost = Counter(
+            "gateway_cost_usd",
+            "Estimated cost of the answers of providers, by who asked.",
+            ["provider", "tenant", "feature"],
+            registry=self.registry,
+        )
+        self._unpriced = Counter(
+            "gateway_unpriced_answers",
+            "Answers that are missing from the cost because the price is not known.",
+            ["provider"],
+            registry=self.registry,
+        )
+        self._attributions: set[tuple[str, str]] = set()
         # Series exist from the start. Otherwise the first error of a kind would appear as a
         # series that starts at 1, and Prometheus would not see an increase.
         for result in JOB_RESULTS:
             self._job_attempts.labels(result)
         for name in provider_names:
             self._duration.labels(name)
+            self._unpriced.labels(name)
             for outcome in OUTCOMES:
                 self._calls.labels(name, outcome)
             for reason in TripReason:
@@ -176,6 +202,30 @@ class Metrics:
 
     def observe_job_repeat(self) -> None:
         self._job_repeats.inc()
+
+    def observe_usage(
+        self,
+        provider: str,
+        tenant: str,
+        feature: str,
+        *,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cost_usd: float | None,
+    ) -> None:
+        """`cost_usd` is None when the price is not known, which is not the same as free."""
+        who = (tenant, feature)
+        if who not in self._attributions:
+            if len(self._attributions) < _MAX_ATTRIBUTIONS:
+                self._attributions.add(who)
+            else:
+                who = (_OTHER, _OTHER)
+        self._tokens.labels(provider, *who, "prompt").inc(prompt_tokens)
+        self._tokens.labels(provider, *who, "completion").inc(completion_tokens)
+        if cost_usd is None:
+            self._unpriced.labels(provider).inc()
+        else:
+            self._cost.labels(provider, *who).inc(cost_usd)
 
     def render(
         self, window: Mapping[str, ProviderHealth] | None, queue: QueueStats | None

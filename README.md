@@ -245,6 +245,21 @@ Things worth knowing when operating it:
 - After closing, failures from before the recovery no longer count against the provider.
 - Without Redis there is no health to judge, so circuits do not open from the closed state.
 
+## Cost attribution
+
+Every answer is counted for the tenant and the feature in its headers: its tokens as the provider reports
+them, and their cost. The cost is an estimate from the price list that comes with LiteLLM, which
+distinguishes cached tokens but knows nothing about negotiated prices.
+
+- **Unknown prices are not free.** If LiteLLM has no price for a model, its tokens are still counted and
+  `gateway_unpriced_answers_total` goes up. A newer LiteLLM usually knows newer models.
+- **Only answers are counted.** A provider may also bill a call that timed out or was cancelled because of a
+  hedge, but never says how much. Compare with the provider's invoice before charging anyone.
+- **Sending a deferrable request again costs nothing**, because it gets the answer that is already there.
+- Callers choose the headers, so one gateway keeps at most 1000 combinations of tenant and feature apart.
+  The ones after that are counted together as `_other`.
+- In simulated mode the prices are real but the tokens are made up, about one for every four characters.
+
 ## Metrics
 
 | Metric | Labels | Meaning |
@@ -258,6 +273,9 @@ Things worth knowing when operating it:
 | `gateway_circuit_trips_total` | `provider`, `reason` | times a circuit opened: `error_rate`, `latency` or `probe_failed` |
 | `gateway_failovers_total` | `from_provider`, `to_provider`, `reason` | requests answered by another provider: `reason` is `circuit_open` or an error kind |
 | `gateway_hedges_total` | `request_class`, `result` | second calls: `won` if their answer was used, `lost` if not |
+| `gateway_cost_usd_total` | `provider`, `tenant`, `feature` | estimated cost of the answers |
+| `gateway_tokens_total` | `provider`, `tenant`, `feature`, `type` | tokens of the answers: `type` is `prompt` or `completion` |
+| `gateway_unpriced_answers_total` | `provider` | answers missing from the cost, because their price is not known |
 | `gateway_queue_depth` | | unfinished deferrable requests, waiting or running |
 | `gateway_queue_overdue_seconds` | | how long the next job has been waiting for a free worker |
 | `gateway_job_attempts_total` | `result` | attempts at deferrable requests: `succeeded`, `retried` or `failed` for good |

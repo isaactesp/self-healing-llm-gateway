@@ -16,9 +16,12 @@ from gateway.metadata import (
 )
 from gateway.routing import Route, RouteError
 from gateway.schemas import ChatCompletionRequest
+from gateway.usage import UsageMeter
 
 
-def create_router(routes: Mapping[str, Route], deferred: DeferredRequests) -> APIRouter:
+def create_router(
+    routes: Mapping[str, Route], deferred: DeferredRequests, usage: UsageMeter
+) -> APIRouter:
     """`routes` has one entry for every value that is accepted as `model`."""
     router = APIRouter(prefix="/v1")
 
@@ -68,6 +71,7 @@ def create_router(routes: Mapping[str, Route], deferred: DeferredRequests) -> AP
         except RouteError as error:
             log_failures(error.failures, metadata)
             raise to_gateway_error(error.failures, headers) from error
+        usage.record(metadata, answer)
         log_failures(answer.failures, metadata)
         response.headers.update(headers | {PROVIDER_HEADER: answer.provider})
         return answer.body

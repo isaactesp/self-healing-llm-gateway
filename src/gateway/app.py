@@ -19,6 +19,7 @@ from gateway.metrics import Metrics, create_metrics_router
 from gateway.monitoring import MonitoredProvider
 from gateway.providers import Provider, build_providers
 from gateway.routing import build_routes
+from gateway.usage import UsageMeter
 from gateway.worker import JobRunner, RetryPolicy
 
 
@@ -48,13 +49,14 @@ def create_app(providers: Sequence[Provider] | None = None, redis: Redis | None 
     ]
 
     routes = build_routes(guarded, settings.classes, metrics)
+    usage = UsageMeter({provider.name: provider.model for provider in providers}, metrics)
     queue = JobQueue(redis, result_ttl_seconds=settings.queue_result_ttl_seconds)
     retry_policy = RetryPolicy(
         max_attempts=settings.queue_max_attempts,
         base_delay_seconds=settings.queue_base_delay_seconds,
         max_delay_seconds=settings.queue_max_delay_seconds,
     )
-    runner = JobRunner(queue, routes, retry_policy, metrics)
+    runner = JobRunner(queue, routes, retry_policy, metrics, usage)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -68,7 +70,7 @@ def create_app(providers: Sequence[Provider] | None = None, redis: Redis | None 
 
     app = FastAPI(title="Self-healing LLM gateway", lifespan=lifespan)
     install_error_handlers(app)
-    app.include_router(create_router(routes, DeferredRequests(queue, runner, metrics)))
+    app.include_router(create_router(routes, DeferredRequests(queue, runner, metrics), usage))
     app.include_router(create_jobs_router(queue))
     app.include_router(create_metrics_router(metrics, health, queue, names))
 
