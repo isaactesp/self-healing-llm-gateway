@@ -7,7 +7,7 @@ view of provider health that all gateways share. The same goes for the gauges of
 
 import logging
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from fastapi import APIRouter, Response
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
@@ -101,6 +101,12 @@ class Metrics:
             ["provider"],
             registry=self.registry,
         )
+        self._fault_active = Gauge(
+            "gateway_fault_active",
+            "Whether a fault is being injected into the provider. Absent unless chaos is enabled.",
+            ["provider"],
+            registry=self.registry,
+        )
         self._circuit_trips = Counter(
             "gateway_circuit_trips",
             "Times the provider's circuit opened, by reason.",
@@ -183,6 +189,9 @@ class Metrics:
     def watch_circuit(self, provider: str, breaker: CircuitBreaker) -> None:
         # Asked on every scrape, because a circuit becomes half open by time passing.
         self._circuit_state.labels(provider).set_function(lambda: _CIRCUIT_VALUES[breaker.state])
+
+    def watch_fault(self, provider: str, is_active: Callable[[], bool]) -> None:
+        self._fault_active.labels(provider).set_function(is_active)
 
     def observe_trip(self, provider: str, reason: str) -> None:
         self._circuit_trips.labels(provider, reason).inc()

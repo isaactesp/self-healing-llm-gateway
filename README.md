@@ -53,6 +53,7 @@ client.chat.completions.create(
 | `GET /v1/jobs/{id}` | state and answer of a [deferrable request](#deferrable-requests) |
 | `GET /healthz` | whether the gateway process is up |
 | `GET /metrics` | metrics for Prometheus |
+| `/chaos` | [fault injection](#fault-injection), only if it is enabled |
 
 `model` is `auto`, a [request class](#request-classes-and-failover), or the id of one model such as
 `anthropic/claude-haiku-5-5`. `/v1/models` lists all of them. The `X-Gateway-Provider` response header
@@ -93,6 +94,7 @@ for a working starting point.
 | `GATEWAY_CLASSES` | none | request classes and their providers, as JSON |
 | `GATEWAY_REQUEST_TIMEOUT_SECONDS` | `60` | limit for one whole provider call |
 | `GATEWAY_REDIS_URL` | `redis://localhost:6379/0` | where provider health and the job queue are kept |
+| `GATEWAY_CHAOS_ENABLED` | `false` | adds the [endpoint that breaks providers](#fault-injection) |
 | `GATEWAY_HEALTH_WINDOW_SECONDS` | `60` | how far back provider health looks |
 | `GATEWAY_BREAKER_ERROR_RATE` | `0.5` | share of failed calls that opens a circuit |
 | `GATEWAY_BREAKER_MIN_CALLS` | `10` | calls needed in the window before judging a provider |
@@ -245,6 +247,32 @@ Things worth knowing when operating it:
 - After closing, failures from before the recovery no longer count against the provider.
 - Without Redis there is no health to judge, so circuits do not open from the closed state.
 
+## Fault injection
+
+With `GATEWAY_CHAOS_ENABLED=true`, as in the example configuration, a provider can be broken while the
+gateway is running. It works the same for simulated and for real providers.
+
+```sh
+# Every call to openai fails.
+curl -X PUT http://localhost:8000/chaos/openai \
+  -H "Content-Type: application/json" -d '{"error": "server_error"}'
+
+# One in five is rate limited, and all of them take two seconds longer.
+curl -X PUT http://localhost:8000/chaos/openai \
+  -H "Content-Type: application/json" \
+  -d '{"error": "rate_limit", "error_rate": 0.2, "latency_seconds": 2}'
+
+# Back to normal. GET /chaos shows what is broken.
+curl -X DELETE http://localhost:8000/chaos/openai
+```
+
+`error` is any of the [error kinds](#provider-errors). Health, circuits, failover, hedging and the queue
+cannot tell an injected fault from a real one. A call that fails on purpose never reaches the provider, so it costs
+nothing. Latency that goes over `GATEWAY_REQUEST_TIMEOUT_SECONDS` becomes a timeout.
+
+Faults belong to one gateway process and end with it. The endpoint has no authentication, like the rest of
+the gateway, so it is off unless it is asked for.
+
 ## Cost attribution
 
 Every answer is counted for the tenant and the feature in its headers: its tokens as the provider reports
@@ -280,6 +308,7 @@ distinguishes cached tokens but knows nothing about negotiated prices.
 | `gateway_queue_overdue_seconds` | | how long the next job has been waiting for a free worker |
 | `gateway_job_attempts_total` | `result` | attempts at deferrable requests: `succeeded`, `retried` or `failed` for good |
 | `gateway_job_repeats_total` | | deferrable requests sent again that did not become a second job |
+| `gateway_fault_active` | `provider` | 1 while a [fault is injected](#fault-injection), absent unless that is enabled |
 | `gateway_health_store_up` | | 0 when provider health and the queue could not be read from Redis |
 
 `outcome` is `success`, `overtaken` or one of the error kinds above. A second call that is cancelled

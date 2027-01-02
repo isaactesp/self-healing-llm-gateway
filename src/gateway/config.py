@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     classes: dict[str, RequestClass] = {}
     request_timeout_seconds: float = Field(default=60, gt=0)
     redis_url: str = "redis://localhost:6379/0"
+    # Off by default, because whoever reaches the endpoint could take every provider down.
+    chaos_enabled: bool = False
     health_window_seconds: float = Field(default=60, ge=1)
     breaker_error_rate: float = Field(default=0.5, gt=0, le=1)
     breaker_min_calls: int = Field(default=10, ge=1)

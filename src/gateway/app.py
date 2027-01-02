@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 
 from gateway.breaker import BreakerPolicy, CircuitBreaker
+from gateway.chaos import FaultyProvider, create_chaos_router
 from gateway.chat import create_router
 from gateway.config import Settings
 from gateway.deferred import DeferredRequests, create_jobs_router
@@ -33,6 +34,11 @@ def create_app(providers: Sequence[Provider] | None = None, redis: Redis | None 
     health = HealthStore(redis, window_seconds=settings.health_window_seconds)
     names = [provider.name for provider in providers]
     metrics = Metrics(names)
+    chaos_router = None
+    if settings.chaos_enabled:
+        timeout = settings.request_timeout_seconds
+        providers = [FaultyProvider(provider, timeout_seconds=timeout) for provider in providers]
+        chaos_router = create_chaos_router(providers, metrics)
     policy = BreakerPolicy(
         error_rate=settings.breaker_error_rate,
         min_calls=settings.breaker_min_calls,
@@ -73,6 +79,8 @@ def create_app(providers: Sequence[Provider] | None = None, redis: Redis | None 
     app.include_router(create_router(routes, DeferredRequests(queue, runner, metrics), usage))
     app.include_router(create_jobs_router(queue))
     app.include_router(create_metrics_router(metrics, health, queue, names))
+    if chaos_router is not None:
+        app.include_router(chaos_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
